@@ -1,0 +1,16 @@
+{
+	"name": "pi-factory-extension",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Coordinate Pi sessions on local task branches with verified commits.",
+	"type": "module",
+	"keywords": ["pi-package"],
+	"engines": { "node": ">=24" },
+	"pi": { "extensions": ["./index.ts"] },
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-agent-core": "*",
+		"@earendil-works/pi-ai": "*",
+		"typebox": "*"
+	}
+}

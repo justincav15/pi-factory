@@ -1,0 +1,112 @@
+// Configuration belongs to the launching user. Load profile defaults and user overrides here.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const readTools = ["read", "grep", "find", "ls"];
+export const workspaceToolNames = [...readTools, "edit", "write", "bash"];
+const permissions = ["delegate", "edit", "verify", "integrate", "publish"] as const;
+export type Capability = (typeof permissions)[number];
+
+export interface AgentProfile {
+	model: string;
+	thinking: ThinkingLevel;
+	instructions: string;
+	tools: string[];
+	capabilities: Capability[];
+}
+
+export type Profiles = Record<string, AgentProfile>;
+export const defaultProfiles: Profiles = {
+	lead: {
+		model: "openai/gpt-6.3-astra",
+		thinking: "high",
+		tools: [...workspaceToolNames],
+		capabilities: [...permissions],
+		instructions:
+			"Own the outcome. Choose direct work or delegation based on uncertainty, cost and independent scope. Decide how much planning and review is useful. Keep decisions and acceptance criteria explicit.",
+	},
+	domainLead: {
+		model: "openai/gpt-6.2-sol",
+		thinking: "high",
+		tools: [...workspaceToolNames],
+		capabilities: [...permissions],
+		instructions:
+			"Own this domain end to end. Settle interfaces and risks before splitting implementation. Plan, request a review, delegate, integrate or work directly as appropriate. Return one coherent result.",
+	},
+	scout: {
+		model: "openai/gpt-6.1-terra",
+		thinking: "low",
+		tools: [...readTools],
+		capabilities: [],
+		instructions:
+			"Investigate the assigned question. Return concrete evidence with file and symbol references, uncertainty and the smallest useful recommendation.",
+	},
+	worker: {
+		model: "openai/gpt-6.1-sol",
+		thinking: "medium",
+		tools: [...workspaceToolNames],
+		capabilities: ["edit", "verify"],
+		instructions:
+			"Implement the specified change in scope. Follow the supplied decisions, run relevant checks and flag unresolved assumptions. Escalate decisions that would change the contract.",
+	},
+	reviewer: {
+		model: "openai/gpt-6.2-sol",
+		thinking: "high",
+		tools: [...readTools, "bash"],
+		capabilities: ["verify"],
+		instructions:
+			"Independently assess the supplied revision against the original requirements. Review plans for assumptions, sequencing and failure modes or changes for concrete regressions. Give actionable findings with evidence and severity. State what you did not verify. Do not implement fixes.",
+	},
+};
+
+export function loadProfiles(dir: string): Profiles {
+	const path = join(dir, "factory.json");
+	const profiles = structuredClone(defaultProfiles);
+	if (!existsSync(path)) return profiles;
+
+	const input: unknown = JSON.parse(readFileSync(path, "utf8"));
+	if (!isRecord(input) || !isRecord(input.profiles)) throw new Error(`${path} must contain a profiles object.`);
+
+	for (const [name, spec] of Object.entries(input.profiles)) {
+		if (!/^[a-zA-Z][\w-]*$/.test(name) || Object.hasOwn(Object.prototype, name) || !isRecord(spec)) {
+			throw new Error(`Invalid profile ${name} in ${path}`);
+		}
+		profiles[name] = parseProfile(name, spec);
+	}
+	return profiles;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isChoice<T extends string>(value: unknown, allowed: readonly T[]): value is T {
+	return allowed.some((option) => option === value);
+}
+
+export function isModelName(name: string) {
+	return /^[^/\s]+\/\S+$/.test(name);
+}
+
+function parseProfile(name: string, spec: Record<string, unknown>): AgentProfile {
+	const { extends: base = name, ...overrides } = spec;
+	if (typeof base !== "string" || !Object.hasOwn(defaultProfiles, base)) {
+		throw new Error(`Set extends to a built-in profile for ${name}.`);
+	}
+	const inherited = defaultProfiles[base];
+	for (const field of Object.keys(overrides)) {
+		if (!Object.hasOwn(inherited, field)) throw new Error(`Unknown profile field ${name}.${field}`);
+	}
+	const fields: Record<string, unknown> = { ...inherited, ...overrides };
+	const { model, thinking, instructions, tools, capabilities } = fields;
+	if (typeof model !== "string" || !isModelName(model)) throw new Error(`Invalid ${name}.model. Use provider/model.`);
+	if (!isChoice(thinking, THINKING_LEVELS)) throw new Error(`Invalid ${name}.thinking`);
+	if (typeof instructions !== "string") throw new Error(`Invalid ${name}.instructions`);
+	if (!Array.isArray(tools) || !tools.every((tool) => isChoice(tool, workspaceToolNames)))
+		throw new Error(`Invalid ${name}.tools`);
+	if (!Array.isArray(capabilities) || !capabilities.every((capability) => isChoice(capability, permissions)))
+		throw new Error(`Invalid ${name}.capabilities`);
+	return { model, thinking, instructions, tools: [...tools], capabilities: [...capabilities] };
+}

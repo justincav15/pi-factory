@@ -1,0 +1,9 @@
+{
+  "profiles": {
+    "lead": { "model": "openai/gpt-6.3-astra", "thinking": "high" },
+    "domainLead": { "model": "openai/gpt-6.2-sol", "thinking": "high" },
+    "scout": { "model": "openai/gpt-6.1-terra", "thinking": "low" },
+    "worker": { "model": "openai/gpt-6.1-sol", "thinking": "medium" },
+    "reviewer": { "model": "openai/gpt-6.2-sol", "thinking": "high" }
+  }
+}
