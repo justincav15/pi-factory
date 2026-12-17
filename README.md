@@ -1,0 +1,41 @@
+# pi-factory
+
+[Pi](https://github.com/earendil-works/pi) with two extensions, pinned and ready to run anywhere:
+
+- **[Factory](factory/README.md)**: a lead agent that works directly or coordinates child Pi sessions on local task branches, accepts their patches and commits only verified trees.
+- **[Pi Memory](pi-memory/README.md)**: project memory that learns from your chats, curates itself on a schedule and adds the essentials to every turn.
+
+Pi itself comes from npm at the exact version in `package.json`. Nothing here imports Pi source, so upgrading Pi means bumping that version.
+
+## Start
+
+Requires Linux or macOS, Node 24 or later, Git, npm, `fd` and `rg`.
+
+```sh
+git clone <this repository> pi-factory
+cd pi-factory
+./setup.sh
+pi-factory auth login openai --api-key
+cd /path/to/project
+pi-factory
+```
+
+`setup.sh` is safe to rerun. It installs the pinned dependencies, links `~/.local/bin/pi-factory`, copies `factory/factory.example.json` to `~/.pi/agent/factory.json` when absent, and, on first install, configures memory to refine itself every six hours with the scout model (a systemd user timer on Linux, manual `/memory dream` elsewhere). Dreams send bounded chat excerpts to that model and incur its charges.
+
+## Develop
+
+```sh
+./check.sh                          # format, lint, type check, both offline test suites
+./check.sh factory/test/jobs.test.ts  # one file
+```
+
+Tests use temporary Git repositories and Pi's faux provider, never real credentials. See [factory/ARCHITECTURE.md](factory/ARCHITECTURE.md) for how Factory is put together.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `bin/pi-factory` | Launcher: loads both extensions into the pinned Pi with the lead profile's model |
+| `factory/` | Factory extension, its launcher logic and tests |
+| `pi-memory/` | Memory extension, its checkout CLI and tests |
+| `setup.sh`, `check.sh` | Install and verify |
