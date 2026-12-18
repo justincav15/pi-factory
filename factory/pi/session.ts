@@ -7,6 +7,7 @@ import { Factory } from "../core/factory.ts";
 import { SessionState } from "../core/state.ts";
 import { continuation } from "../core/views.ts";
 import { childRunner } from "./child-session.ts";
+import { runCommand } from "./command.ts";
 import { journal } from "./journal.ts";
 import { showFinishedJob } from "./report.ts";
 import { displayStatus } from "./terminal.ts";
@@ -45,11 +46,7 @@ export function startSession(
 			pi.events,
 		),
 		verify: (cwd, command, signal) =>
-			pi.exec("bash", ["-o", "pipefail", "-c", command], {
-				cwd,
-				signal,
-				timeout: config.verifyTimeoutMinutes * 60_000,
-			}),
+			runCommand(cwd, command, { signal, timeout: config.verifyTimeoutMinutes * 60_000 }),
 		onVerification: (result) => pi.events.emit("factory:verification", result),
 	});
 

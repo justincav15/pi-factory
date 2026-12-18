@@ -118,6 +118,7 @@ Factory uses only Pi's public exports, so it runs against the pinned npm release
 | [artifacts.test.ts](test/artifacts.test.ts) | Access, pinned revisions, stale reviews and snapshot isolation |
 | [permissions.test.ts](test/permissions.test.ts) | Model defaults, profile overrides, workspace restrictions, tool schemas and instructions |
 | [state.test.ts](test/state.test.ts) | Session replay, usage totals, report storage and interrupted writes |
+| [command.test.ts](test/command.test.ts) | Verification output, exit codes, abort and process-group timeout |
 | [pi.test.ts](test/pi.test.ts) | Message projection, SDK sessions, tool visibility, usage and child self-repair |
 | [report.test.ts](test/report.test.ts) | Attribution across job switches, verification freshness, reopening and agent tree pages |
 | [cli.test.ts](test/cli.test.ts) | Launcher, JSON report events, separate print streams, one-shot completion and resume |

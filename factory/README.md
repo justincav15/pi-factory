@@ -121,7 +121,7 @@ The [permission rules](core/permissions.ts) combine the profile, workspace and a
 Both additional settings in the example are optional.
 
 - `maxConcurrentChildren` limits active children across this session’s entire tree. The default is unlimited. Waiting on a question or other children releases the slot, so a domain lead can supervise workers even at a limit of one. Worktree preparation runs in groups of up to four concurrent operations per dispatch. The execution limit does not cap disk usage or total spend.
-- `verifyTimeoutMinutes` stops a `verify` command that runs longer and records it as a failed check. The default is 30 minutes. A request that cannot start a command, such as one with no command and no required check, keeps the previous result.
+- `verifyTimeoutMinutes` stops a `verify` command that runs longer, together with every process it started, and records it as a failed check. Processes a check leaves running in the background are also stopped when it ends. The default is 30 minutes. A request that cannot start a command, such as one with no command and no required check, keeps the previous result.
 - `requiredChecks` maps the absolute path of the original checkout root to an exact command. A configured job can run `{"action":"verify"}` to use it. Other checks can still run. Only a successful required command on the current combined tree permits `finish`. With no mapping, the lead chooses the command. Configuration comes from the agent directory. Restart after edits.
 
 | Default profile | Workspace | Job actions | Can delegate |
