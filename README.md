@@ -9,7 +9,7 @@ Pi itself comes from npm at the exact version in `package.json`. Nothing here im
 
 ## Start
 
-Requires Linux or macOS, Node 24 or later, Git, npm, `fd` and `rg`.
+Requires Linux or macOS, Node 26 or later, Git, npm, `fd` and `rg`.
 
 ```sh
 git clone <this repository> pi-factory

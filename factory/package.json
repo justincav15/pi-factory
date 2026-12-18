@@ -5,7 +5,7 @@
 	"description": "Coordinate Pi sessions on local task branches with verified commits.",
 	"type": "module",
 	"keywords": ["pi-package"],
-	"engines": { "node": ">=24" },
+	"engines": { "node": ">=26" },
 	"pi": { "extensions": ["./index.ts"] },
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*",

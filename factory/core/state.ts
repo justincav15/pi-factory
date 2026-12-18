@@ -16,8 +16,7 @@ import {
 
 /** Recorded history in order: a state change, or the usage of one child inference. The host stores both. */
 export type JournalEntry =
-	| { kind: "change"; change: Change }
-	| { kind: "usage"; run: string; tokens: number; cost: number };
+	{ kind: "change"; change: Change } | { kind: "usage"; run: string; tokens: number; cost: number };
 
 export interface ArtifactDraft {
 	owner: string;

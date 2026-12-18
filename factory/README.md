@@ -199,7 +199,7 @@ To decline a patch, call `job` with `{"action":"reject","id":"run-123","reason":
 
 ## Rebuild and test
 
-Use Linux, Bash, Git, Node 24 or later, npm, `fd`, and `rg`. Set a local Git author identity for task commits. From the repository root:
+Use Linux, Bash, Git, Node 26 or later, npm, `fd`, and `rg`. Set a local Git author identity for task commits. From the repository root:
 
 ```sh
 ./setup.sh

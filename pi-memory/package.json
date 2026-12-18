@@ -4,7 +4,7 @@
   "description": "Local, evidence-backed topics and playbooks for Pi, with per-chat controls.",
   "type": "module",
   "keywords": ["pi-package"],
-  "engines": { "node": ">=24" },
+  "engines": { "node": ">=26" },
   "pi": { "extensions": ["./index.ts"] },
   "files": ["index.ts", "src", "README.md", "ARCHITECTURE.md"],
   "peerDependencies": {

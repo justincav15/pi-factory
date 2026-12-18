@@ -111,43 +111,39 @@ test("unrelated dispatch errors return immediately and preserve valid assignment
 	await factory.collect(LEAD);
 });
 
-test(
-	"a single slot passes between domain lead, asking worker and siblings without deadlock",
-	{
-		timeout: 6000,
-	},
-	async (t) => {
-		const { factory, host, session, replay } = await fixture(t, [], { maxConcurrentChildren: 1 });
-		const seen: string[] = [];
-		host.execute = async (runtime, run) => {
-			seen.push(run.assignment.objective);
-			if (run.parent === LEAD) {
-				await runtime.dispatch(run.id, [
-					{ profile: "scout", objective: "asks" },
-					{ profile: "scout", objective: "sibling" },
-				]);
-				const [waiting] = await runtime.collect(run.id);
-				assert.equal(waiting.status, "waiting");
-				const answer = await runtime.ask(run.id, { question: "Change API?" });
-				await runtime.message(run.id, waiting.id, answer);
-				await runtime.collect(run.id);
-			} else if (run.assignment.objective === "asks") {
-				assert.equal(await runtime.ask(run.id, { question: "Change API?" }), "Keep it");
-			}
-			return agentResult("completed", "ok");
-		};
-		const domain = await factory.delegate(LEAD, { profile: "domainLead", workspace: "read", objective: "domain" });
-		const [waiting] = await factory.collect(LEAD);
-		assert.equal(waiting.question?.question, "Change API?");
-		await factory.message(LEAD, domain, "Keep it");
-		const [result] = await factory.collect(LEAD);
-		assert.equal(result.status, "completed", result.summary);
-		assert.deepEqual(seen, ["domain", "asks", "sibling"]);
-		const report = await reportFor(replay().state, session.getBranch());
-		assert.equal(report.peakConcurrency, 1);
-		assert.ok(report.queueMs >= 0);
-	},
-);
+test("a single slot passes between domain lead, asking worker and siblings without deadlock", {
+	timeout: 6000,
+}, async (t) => {
+	const { factory, host, session, replay } = await fixture(t, [], { maxConcurrentChildren: 1 });
+	const seen: string[] = [];
+	host.execute = async (runtime, run) => {
+		seen.push(run.assignment.objective);
+		if (run.parent === LEAD) {
+			await runtime.dispatch(run.id, [
+				{ profile: "scout", objective: "asks" },
+				{ profile: "scout", objective: "sibling" },
+			]);
+			const [waiting] = await runtime.collect(run.id);
+			assert.equal(waiting.status, "waiting");
+			const answer = await runtime.ask(run.id, { question: "Change API?" });
+			await runtime.message(run.id, waiting.id, answer);
+			await runtime.collect(run.id);
+		} else if (run.assignment.objective === "asks") {
+			assert.equal(await runtime.ask(run.id, { question: "Change API?" }), "Keep it");
+		}
+		return agentResult("completed", "ok");
+	};
+	const domain = await factory.delegate(LEAD, { profile: "domainLead", workspace: "read", objective: "domain" });
+	const [waiting] = await factory.collect(LEAD);
+	assert.equal(waiting.question?.question, "Change API?");
+	await factory.message(LEAD, domain, "Keep it");
+	const [result] = await factory.collect(LEAD);
+	assert.equal(result.status, "completed", result.summary);
+	assert.deepEqual(seen, ["domain", "asks", "sibling"]);
+	const report = await reportFor(replay().state, session.getBranch());
+	assert.equal(report.peakConcurrency, 1);
+	assert.ok(report.queueMs >= 0);
+});
 
 test("queued cancellation and buffered steering never start the cancelled child", { timeout: 5000 }, async (t) => {
 	const { factory, host } = await fixture(t, [], { maxConcurrentChildren: 1 });

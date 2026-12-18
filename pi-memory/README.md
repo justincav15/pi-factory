@@ -1,6 +1,6 @@
 # Pi Memory
 
-Pi Memory is a standalone Pi extension. It surfaces a small set of essential facts and makes other observations, procedures and possible improvements searchable. It works in plain Pi and Pi Factory. Use Node 24 with SQLite FTS5 and Pi 1.10.0 or a compatible version.
+Pi Memory is a standalone Pi extension. It surfaces a small set of essential facts and makes other observations, procedures and possible improvements searchable. It works in plain Pi and Pi Factory. Use Node 26 or later with SQLite FTS5 and Pi 1.10.0 or a compatible version.
 
 The [maintainer guide](ARCHITECTURE.md) follows one fact through capture, both dream passes and recall. It maps the source files to storage, policy and tests.
 

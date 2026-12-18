@@ -28,8 +28,7 @@ export interface Episode {
 }
 
 export type Knowledge =
-	| { kind: "topic"; facts: string[] }
-	| { kind: "skill"; when: string; steps: string[]; verify: string; avoid: string };
+	{ kind: "topic"; facts: string[] } | { kind: "skill"; when: string; steps: string[]; verify: string; avoid: string };
 
 export type Status = "candidate" | "published" | "review" | "retired";
 

@@ -3,7 +3,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root"
-node -e 'if (!process.execve || !require("node:module").registerHooks) throw new Error("Use Node 24 or newer (see .nvmrc).")'
+node -e 'if (Number(process.versions.node.split(".")[0]) < 26) throw new Error("Use Node 26 or newer (see .nvmrc).")'
 npm ci --ignore-scripts --no-audit --no-fund
 
 dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"

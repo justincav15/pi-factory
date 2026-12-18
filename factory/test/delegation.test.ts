@@ -311,25 +311,21 @@ test("a parent that tries to finish twice past an open question gives the child 
 	assert.deepEqual(await factory.settle(LEAD), []);
 });
 
-test(
-	"an already cancelled question never blocks its parent or creates a waiting record",
-	{
-		timeout: 5000,
-	},
-	async (t) => {
-		const { factory, host } = await fixture(t);
-		host.execute = async (runtime, run) => {
-			await assert.rejects(runtime.ask(run.id, { question: "Too late?" }, AbortSignal.abort()), {
-				name: "AbortError",
-			});
-			return agentResult("completed", "Stopped asking");
-		};
-		const id = await factory.delegate(LEAD, { profile: "scout", objective: "Inspect" });
-		const [result] = await factory.collect(LEAD);
-		assert.equal(result.status, "completed");
-		assert.deepEqual(factory.state.run(id).questions, []);
-	},
-);
+test("an already cancelled question never blocks its parent or creates a waiting record", {
+	timeout: 5000,
+}, async (t) => {
+	const { factory, host } = await fixture(t);
+	host.execute = async (runtime, run) => {
+		await assert.rejects(runtime.ask(run.id, { question: "Too late?" }, AbortSignal.abort()), {
+			name: "AbortError",
+		});
+		return agentResult("completed", "Stopped asking");
+	};
+	const id = await factory.delegate(LEAD, { profile: "scout", objective: "Inspect" });
+	const [result] = await factory.collect(LEAD);
+	assert.equal(result.status, "completed");
+	assert.deepEqual(factory.state.run(id).questions, []);
+});
 
 test("Pi's write and edit tools check the exact resolved target before touching the disk", async (t) => {
 	const { factory, cwd } = await fixture(t);
