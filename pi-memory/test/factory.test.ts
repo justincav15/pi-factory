@@ -31,6 +31,7 @@ test("late checks have their own evidence and live child recall expires on opt-o
 	assert.match(context(), /violet markers/);
 	const op = { id: "op-a", job: "job-a", status: "queued" };
 	events.emit("factory:operation", op);
+	events.emit("factory:operation", { ...op, status: "running", ended: false });
 	const check = { live: true, job: op.job, operation: op.id, command: "./check.sh", passed: true, entry: "leaf" };
 	active = true;
 	events.emit("factory:verification", check);

@@ -50,9 +50,12 @@ export function connectFactory(
 			!("status" in data)
 		)
 			return;
-		const chat = session();
-		if (data.status === "queued" && chat) operations.set(data.id, { chat, job: data.job });
-		else operations.delete(data.id);
+		// Remember the chat that queued the action until the action ends. Intermediate statuses keep it.
+		if ("ended" in data && data.ended) operations.delete(data.id);
+		else if (data.status === "queued") {
+			const chat = session();
+			if (chat) operations.set(data.id, { chat, job: data.job });
+		}
 	});
 	events.on("factory:verification", (data) => {
 		if (
