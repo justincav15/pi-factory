@@ -78,7 +78,7 @@ The three workspace modes share the same execution loop. A `read` child uses its
 | `<agent-dir>/factory/<session-id>/traces/<run-id>/` | Child Pi sessions. Use `inspect` with the run ID and `trace: true` to investigate a response. |
 | `<agent-dir>/factory/<session-id>/worktrees/` | Branch worktrees named by job ID and private worktrees named by run ID, each with symlinks to the configured `shared` paths. Pi history navigation leaves these files in place. `/prune` removes settled ones. A committed job's worktree is a cache of its branch. |
 
-A **commit** records history. A **tree** identifies file contents and modes. A pending acceptance stores two tree IDs on the child run. Retry acceptance in the same parent worktree when it matches `before`. If it already matches `after`, the retry records success without rewriting files. A third tree stops recovery for inspection. An interrupted domain's private worktree remains available for recovery and cannot be accepted directly by the root.
+A **commit** records history. A **tree** identifies file contents and modes. A pending acceptance stores two tree IDs on the child run. Retry acceptance in the same parent worktree when it matches `before`. If it already matches `after`, the retry records success without rewriting files. A third tree stops recovery for inspection. Rejecting the run then abandons the pending write without touching files. Rejection refuses once the tree matches `after`. An interrupted domain's private worktree remains available for recovery and cannot be accepted directly by the root.
 
 ### Updating a run safely
 

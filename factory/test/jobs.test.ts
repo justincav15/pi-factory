@@ -98,6 +98,41 @@ for (const applied of [false, true]) {
 	});
 }
 
+test("a pending write over a diverged tree can be abandoned with reject, then the job finishes", async (t) => {
+	const { factory } = await fixture(t);
+	const job = await jobs.create(factory, { objective: "Diverged" });
+	const id = await factory.delegate(LEAD, { profile: "worker", objective: "diverged.txt" });
+	await factory.collect(LEAD);
+	const { candidate } = factory.state.run(id);
+	assert.ok(candidate);
+	const patch = readFileSync(candidate.patch);
+	const pending = await prepareIntegration(job.cwd, candidate, patch);
+	factory.state.updateRun(id, { pending });
+	writeFileSync(join(job.cwd, "manual.txt"), "reconciled by hand");
+	await assert.rejects(async () => jobs.accept(factory, LEAD, id), /changed during integration/);
+	const decision = await jobs.reject(factory, LEAD, id, "Reconciled by hand");
+	assert.match(decision.abandoned ?? "", /abandoned/);
+	assert.equal(factory.state.run(id).pending, undefined);
+	assert.equal(readFileSync(join(job.cwd, "manual.txt"), "utf8"), "reconciled by hand");
+	await jobs.verify(factory, LEAD, "test -f manual.txt");
+	assert.ok((await jobs.finish(factory, "Manual")).commit);
+});
+
+test("reject refuses a pending write that is already applied", async (t) => {
+	const { factory } = await fixture(t);
+	const job = await jobs.create(factory, { objective: "Applied" });
+	const id = await factory.delegate(LEAD, { profile: "worker", objective: "applied.txt" });
+	await factory.collect(LEAD);
+	const { candidate } = factory.state.run(id);
+	assert.ok(candidate);
+	const patch = readFileSync(candidate.patch);
+	const pending = await prepareIntegration(job.cwd, candidate, patch);
+	factory.state.updateRun(id, { pending });
+	await applyIntegration(job.cwd, patch, pending);
+	await assert.rejects(async () => jobs.reject(factory, LEAD, id, "Too late"), /Repeat accept/);
+	assert.equal(await jobs.accept(factory, LEAD, id), pending.after);
+});
+
 test("initializing an empty base preserves staged data", async (t) => {
 	const { dir } = await fixture(t);
 	const empty = join(dir, "new");
@@ -346,7 +381,7 @@ test("prune removes settled and committed worktrees, keeps open decisions and re
 	const rejected = await factory.delegate(LEAD, { profile: "worker", objective: "rejected.txt" });
 	await factory.collect(LEAD);
 	await jobs.accept(factory, LEAD, accepted);
-	jobs.reject(factory, LEAD, rejected, "Not needed");
+	await jobs.reject(factory, LEAD, rejected, "Not needed");
 	assert.ok((await jobs.verify(factory, LEAD, "true")).passed);
 	await jobs.finish(factory);
 

@@ -167,11 +167,23 @@ function completedCandidate(factory: Factory, actor: string, runId: string) {
 }
 
 /** Rejecting records a decision without applying the patch or deleting the worker's files. */
-export function reject(factory: Factory, actor: string, runId: string, reason: string) {
+export async function reject(factory: Factory, actor: string, runId: string, reason: string) {
 	factory.requireJobAction(actor, "reject");
 	const { run } = completedCandidate(factory, actor, runId);
-	if (run.pending || run.integrated) throw new Error("Cannot reject a pending or accepted patch.");
+	if (run.integrated) throw new Error("Cannot reject an accepted patch.");
 	if (!reason.trim()) throw new Error("Specify why the patch was rejected.");
+	if (run.pending) {
+		// The only way out of a pending write whose parent tree diverged. Files stay as they are for inspection.
+		const cwd = await factory.workspaceFor(actor, "write");
+		if ((await git.workingTree(cwd)) === run.pending.after)
+			throw new Error("The patch is already applied. Repeat accept to record it.");
+		factory.state.updateRun(run.id, { pending: undefined, rejection: reason.trim() });
+		return {
+			id: run.id,
+			rejection: reason.trim(),
+			abandoned: "Pending write abandoned. The worktree was left as is.",
+		};
+	}
 	if (!run.rejection) factory.state.updateRun(run.id, { rejection: reason.trim() });
 	return { id: run.id, rejection: run.rejection ?? reason.trim() };
 }

@@ -128,7 +128,7 @@ test("a worker can publish, snapshot and verify but cannot select or integrate j
 	assert.ok(!Object.keys(tool.parameters.properties).some((field) => field === "id" || field === "ids"));
 	assert.throws(() => jobs.select(factory, id), /select is unavailable/);
 	await assert.rejects(async () => jobs.accept(factory, id, "another"), /accept is unavailable/);
-	assert.throws(() => jobs.reject(factory, id, "another", "Reason"), /reject is unavailable/);
+	await assert.rejects(async () => jobs.reject(factory, id, "another", "Reason"), /reject is unavailable/);
 	await factory.collect(LEAD);
 	await assert.rejects(jobs.verify(factory, id, "true"), /Assignment stopped/);
 });

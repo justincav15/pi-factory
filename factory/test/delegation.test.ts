@@ -26,7 +26,7 @@ test("a domain lead composes descendant patches against its own uncommitted tree
 		);
 		await runtime.collect(run.id);
 		await assert.rejects(async () => jobs.accept(runtime, LEAD, worker), /different parent/);
-		assert.throws(() => jobs.reject(runtime, LEAD, worker, "Retry"), /different parent/);
+		await assert.rejects(async () => jobs.reject(runtime, LEAD, worker, "Retry"), /different parent/);
 		await assert.rejects(
 			async () => await runtime.delegate(LEAD, { profile: "worker", objective: "other.txt", reassigns: worker }),
 			/different parent/,
@@ -173,9 +173,9 @@ test("rejecting a candidate records a reason, retains evidence and lets a replac
 	await factory.collect(LEAD);
 	const report = () => reportFor(replay().state, session.getBranch(), job.id);
 	assert.equal((await report()).patches.unreviewed, 1);
-	assert.throws(() => jobs.reject(factory, LEAD, original, " "), /Specify why/);
-	const decision = jobs.reject(factory, LEAD, original, "Wrong filename");
-	assert.deepEqual(jobs.reject(factory, LEAD, original, "Repeated call"), decision);
+	await assert.rejects(async () => jobs.reject(factory, LEAD, original, " "), /Specify why/);
+	const decision = await jobs.reject(factory, LEAD, original, "Wrong filename");
+	assert.deepEqual(await jobs.reject(factory, LEAD, original, "Repeated call"), decision);
 	await assert.rejects(async () => jobs.accept(factory, LEAD, original), /rejected/);
 	const restored = replay().state;
 	assert.equal(restored.run(original).rejection, "Wrong filename");
@@ -187,7 +187,7 @@ test("rejecting a candidate records a reason, retains evidence and lets a replac
 	const [outcome] = await factory.collect(LEAD);
 	assert.equal(outcome.reassigns, original);
 	await jobs.accept(factory, LEAD, replacement);
-	assert.throws(() => jobs.reject(factory, LEAD, replacement, "Too late"), /accepted/);
+	await assert.rejects(async () => jobs.reject(factory, LEAD, replacement, "Too late"), /accepted/);
 	assert.deepEqual((await report()).patches, { accepted: 1, rejected: 1, pending: 0, unreviewed: 0 });
 	assert.equal((await report()).reassignments, 1);
 	assert.ok(existsSync(join(job.cwd, "correct.txt")));
