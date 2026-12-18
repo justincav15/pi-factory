@@ -2,6 +2,8 @@
 
 Pi Memory is a standalone Pi extension. It gives a chat a small set of current facts, a directory of topics and procedures, and a way to look up supporting evidence. It learns from your chats and curates itself: no approvals and no "remember this" needed. It works in plain Pi and in Pi Factory. Use Node 24 with SQLite FTS5 and Pi 1.10.0 or a compatible version.
 
+The [maintainer guide](ARCHITECTURE.md) follows one fact through capture, both dream passes and recall. It maps the source files to storage, policy and tests.
+
 ## Start with one chat
 
 Pi Factory loads the sibling `pi-memory` package automatically when it is present. For plain Pi, point Pi at this directory. A local install keeps a reference to the directory, so keep the files in place.

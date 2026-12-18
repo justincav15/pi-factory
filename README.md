@@ -29,7 +29,7 @@ pi-factory
 ./check.sh factory/test/jobs.test.ts  # one file
 ```
 
-Tests use temporary Git repositories and Pi's faux provider, never real credentials. See [factory/ARCHITECTURE.md](factory/ARCHITECTURE.md) for how Factory is put together.
+Tests use temporary Git repositories and Pi's faux provider, never real credentials. The [harness map](HARNESS.md) shows how the launcher, both extensions and their storage fit together. The maintainer guides for [Factory](factory/ARCHITECTURE.md) and [Pi Memory](pi-memory/ARCHITECTURE.md) go deeper.
 
 ## Layout
 
