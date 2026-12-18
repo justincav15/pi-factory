@@ -5,6 +5,7 @@ import { loadConfig } from "./core/config.ts";
 import { LEAD } from "./core/contracts.ts";
 import { continuation, digest } from "./core/views.ts";
 import { leadPrompt, projectMessages } from "./pi/context.ts";
+import { prompt } from "./pi/prompts.ts";
 import { startSession } from "./pi/session.ts";
 import { registerCommands } from "./pi/terminal.ts";
 import { buildTools } from "./pi/tools.ts";
@@ -51,7 +52,7 @@ export default function factoryExtension(pi: ExtensionAPI) {
 	pi.on("session_compact", () => {
 		pi.sendMessage({
 			customType: "factory.state",
-			content: `After compaction, inspect exact evidence as needed. ${continuation(session.factory.state)}`,
+			content: prompt("followups", "compaction", { state: continuation(session.factory.state) }),
 			display: false,
 		});
 	});
@@ -70,7 +71,7 @@ export default function factoryExtension(pi: ExtensionAPI) {
 					type: "custom_message",
 					customType: "factory.results",
 					display: false,
-					content: `Child questions or uncollected results. Answer waiting children with message, forward with ask, then resolve results before finishing.\n${digest(results)}`,
+					content: prompt("followups", "settle-lead", { results: digest(results) }),
 				},
 			],
 			continue: true,

@@ -145,9 +145,9 @@ test("missing optional memory commands stop before launching a chat", async (t) 
 	const root = mkdtempSync(join(tmpdir(), "factory-alone-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const path = join(root, "factory");
-	mkdirSync(join(path, "core"), { recursive: true });
-	for (const file of ["launch.mjs", "core/config.ts"])
-		copyFileSync(join(import.meta.dirname, "..", file), join(path, file));
+	mkdirSync(path);
+	// Memory commands dispatch before the launcher loads Factory configuration.
+	copyFileSync(join(import.meta.dirname, "../launch.mjs"), join(path, "launch.mjs"));
 	for (const prefix of [[], ["--agent-dir", root]]) {
 		const result = spawnSync(
 			process.execPath,

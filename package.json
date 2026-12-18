@@ -9,7 +9,8 @@
 		"@earendil-works/pi-agent-core": "1.10.0",
 		"@earendil-works/pi-ai": "1.10.0",
 		"@earendil-works/pi-coding-agent": "1.10.0",
-		"typebox": "1.4.10"
+		"typebox": "1.4.10",
+		"yaml": "2.9.0"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",

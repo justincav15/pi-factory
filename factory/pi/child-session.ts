@@ -21,6 +21,7 @@ import { brief, digest } from "../core/views.ts";
 import * as git from "../workspace/git.ts";
 import { outsideScope } from "../workspace/scope.ts";
 import { assignmentPrompt, childInstructions, projectMessages, type ResultSubmission, resultTool } from "./context.ts";
+import { prompt as text } from "./prompts.ts";
 import { buildTools } from "./tools.ts";
 
 export function childRunner(
@@ -132,7 +133,7 @@ async function promptUntilSettled(
 		// A result submitted before its own children were resolved cannot reflect their work.
 		const submitted = submission.take();
 		if (children.length) {
-			prompt = `Child questions or uncollected results. Answer waiting children with message or forward with ask, then resolve results and call submit_result.\n${digest(children)}`;
+			prompt = text("followups", "settle-child", { results: digest(children) });
 			continue;
 		}
 		const problem = submitted && (await outOfScope(run, submitted));
@@ -141,7 +142,7 @@ async function promptUntilSettled(
 		const { steering, followUp } = session.clearQueue();
 		const queued = [...steering, ...followUp];
 		if (queued.length) {
-			prompt = `Your parent sent:\n${queued.join("\n")}\nApply this, then call submit_result again.`;
+			prompt = text("followups", "steered", { messages: queued.join("\n") });
 			continue;
 		}
 		if (submitted) {
@@ -150,10 +151,10 @@ async function promptUntilSettled(
 			prompt = problem;
 		} else {
 			if (attempts >= repairs) {
-				const text = brief(session.getLastAssistantText() ?? "", 1200);
-				return agentResult("failed", `No result was submitted. Inspect the trace before using: ${text}`);
+				const reply = brief(session.getLastAssistantText() ?? "", 1200);
+				return agentResult("failed", text("followups", "no-result", { text: reply }));
 			}
-			prompt = "Finish by calling submit_result with your status, summary, decisions and findings.";
+			prompt = text("followups", "submit");
 		}
 		attempts++;
 	}
@@ -163,8 +164,7 @@ async function outOfScope(run: Run, result: AgentResult) {
 	if (result.status !== "completed" || !run.base || run.assignment.workspace !== "edit") return;
 	const paths = await git.diffPaths(run.cwd, run.base, await git.workingTree(run.cwd));
 	const outside = outsideScope(run.assignment.scope, paths);
-	if (outside.length)
-		return `Changes outside your scope: ${outside.join(", ")}. Revert them or ask your parent for a new assignment with the necessary scope, then call submit_result again.`;
+	if (outside.length) return text("followups", "out-of-scope", { paths: outside.join(", ") });
 }
 
 // Only the root appends usage. Counting a domain lead's descendants again would double-charge them.

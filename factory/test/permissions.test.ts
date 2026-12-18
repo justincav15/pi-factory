@@ -1,12 +1,13 @@
 // Check configured defaults, the effective role in each workspace, and the surface Pi advertises.
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { defaultProfiles, loadConfig } from "../core/config.ts";
+import { defaultProfiles, loadConfig, loadRoles } from "../core/config.ts";
 import { LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
+import { fill } from "../core/markdown.ts";
 import { allowedJobActions, allowedWorkspaceTools, resolveProfile } from "../core/permissions.ts";
 import { childInstructions, leadPrompt } from "../pi/context.ts";
 import { jobTool } from "../pi/job-tool.ts";
@@ -38,6 +39,34 @@ test("profiles inherit from built-ins and reject invalid permissions", async (t)
 	assert.throws(() => loadConfig(dir), /repository-relative/);
 	writeFileSync(path, JSON.stringify({ sharde: [] }));
 	assert.throws(() => loadConfig(dir), /Unknown field/);
+});
+
+test("role files are validated like factory.json profiles and prompt placeholders must match", async (t) => {
+	const { dir } = await fixture(t);
+	const roles = join(dir, "roles");
+	mkdirSync(roles);
+	const role = (fields: string) =>
+		`---\n${fields}\ntools: [read]\ncapabilities: []\n---\nRead.\n\n## extra\nIgnored.\n`;
+	writeFileSync(join(roles, "docs.md"), role("model: openai/gpt-6.1-terra\nthinking: off"));
+	assert.deepEqual(loadRoles(roles), {
+		docs: {
+			model: "openai/gpt-6.1-terra",
+			thinking: "off",
+			instructions: "Read.",
+			tools: ["read"],
+			capabilities: [],
+		},
+	});
+	writeFileSync(join(roles, "docs.md"), role("model: openai/gpt-6.1-terra\nthinking: low\ncolor: red"));
+	assert.throws(() => loadRoles(roles), /Unknown profile field docs.color in .*docs\.md/);
+	writeFileSync(join(roles, "docs.md"), role("model: gpt\nthinking: low"));
+	assert.throws(() => loadRoles(roles), /Invalid docs.model/);
+	writeFileSync(join(roles, "docs.md"), role("model: openai/gpt-6.1-terra\nthinking: low\ninstructions: Hi"));
+	assert.throws(() => loadRoles(roles), /body/);
+
+	assert.equal(fill("A {x} {y}.", { x: "1", y: "{z}" }), "A 1 {z}.");
+	assert.throws(() => fill("A {x}."), /Missing prompt value x/);
+	assert.throws(() => fill("A.", { x: "1" }), /Unused prompt values: x/);
 });
 
 test("the released catalog contains all default models", async (t) => {

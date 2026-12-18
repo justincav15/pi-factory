@@ -15,7 +15,7 @@ bin/pi-factory
 
 | Change | Read first | Check |
 | --- | --- | --- |
-| Profiles, model defaults, shared paths and required checks | [Factory config](factory/core/config.ts) and [example](factory/factory.example.json) | [Permissions](factory/test/permissions.test.ts) |
+| Profiles, model defaults, shared paths and required checks | [Roles](factory/roles/), [Factory config](factory/core/config.ts) and [example](factory/factory.example.json) | [Permissions](factory/test/permissions.test.ts) |
 | Role boundaries, dispatch, questions and cancellation | [Assignment preparation](factory/core/assignments.ts), [execution slots](factory/core/scheduling.ts) and [live tasks](factory/core/factory.ts) | [Delegation](factory/test/delegation.test.ts) and [orchestration](factory/test/orchestration.test.ts) |
 | Patch acceptance, verification, commits | [Jobs](factory/core/jobs.ts) and [Git operations](factory/workspace/git.ts) | [Jobs](factory/test/jobs.test.ts) |
 | Pi tools, session restore, model context, usage | [Factory lifecycle](factory/index.ts), [session wiring](factory/pi/session.ts) and [journal](factory/pi/journal.ts) | [SDK](factory/test/pi.test.ts), [reports](factory/test/report.test.ts) and [CLI](factory/test/cli.test.ts) |
@@ -26,7 +26,7 @@ For longer traces, follow [one patch from assignment to commit](factory/ARCHITEC
 
 ## What enters a request
 
-The root uses Pi’s project context and a Factory section. [Profile text](factory/core/config.ts) defines the role. [Prompt builders](factory/pi/context.ts) add shared instructions and bounded previews of pinned evidence. Each child starts fresh with its role, assignment and trusted workspace-root `AGENTS.md`. Parent history, `APPEND_SYSTEM.md` and skills stay with the root. [Memory](pi-memory/src/render.ts) contributes a small request-only projection. Explicit reads become ordinary saved tool results.
+The root uses Pi’s project context and a Factory section. [Role files](factory/roles/) define each role. [Prompt builders](factory/pi/context.ts) add [shared instructions](factory/prompts/) and bounded previews of pinned evidence. Each child starts fresh with its role, assignment and trusted workspace-root `AGENTS.md`. Parent history, `APPEND_SYSTEM.md` and skills stay with the root. [Memory](pi-memory/src/render.ts) contributes a small request-only projection. Explicit reads become ordinary saved tool results.
 
 ## What crosses between extensions
 

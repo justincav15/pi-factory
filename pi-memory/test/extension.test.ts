@@ -26,7 +26,7 @@ function fixture(t: TestContext) {
 	t.after(() => store.close());
 	const source = resolve(import.meta.dirname, "../..");
 	const bundle = join(root, "standalone");
-	for (const name of ["src", "index.ts", "package.json"])
+	for (const name of ["src", "prompts", "index.ts", "package.json"])
 		cpSync(join(source, "pi-memory", name), join(bundle, name), { recursive: true });
 	const provider = join(import.meta.dirname, "provider.ts");
 	function invoke(mode: "standalone" | "factory", scenario: string, ...args: string[]) {

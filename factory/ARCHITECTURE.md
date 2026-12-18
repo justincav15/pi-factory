@@ -25,7 +25,7 @@ The root and each domain lead use the same tools and job operations. [core/permi
 
 ## Host boundary
 
-`core/` and `workspace/` import nothing from Pi. They depend on Git, Node and two ports. `FactoryHost` runs a child, runs a verification command and reports new lead checks. The journal is the list of `JournalEntry` records a `SessionState` replays, plus the `append` callback for new changes. The adapters under `factory/pi/` handle child sessions, tools, the user dialog, slash commands, lead usage measurement and the mapping to Pi session entries. Another runtime, such as one child process per assignment, is a second implementation of `FactoryHost.execute` and does not change the core.
+`core/` and `workspace/` import nothing from Pi. They depend on Git, Node, `yaml` for role files and two ports. `FactoryHost` runs a child, runs a verification command and reports new lead checks. The journal is the list of `JournalEntry` records a `SessionState` replays, plus the `append` callback for new changes. The adapters under `factory/pi/` handle child sessions, tools, the user dialog, slash commands, lead usage measurement and the mapping to Pi session entries. Another runtime, such as one child process per assignment, is a second implementation of `FactoryHost.execute` and does not change the core.
 
 ## Where to make a change
 
@@ -33,11 +33,11 @@ The root and each domain lead use the same tools and job operations. [core/permi
 | --- | --- |
 | How does Pi load this extension? | [bin/pi-factory](../bin/pi-factory) resolves the launcher path. [launch.mjs](launch.mjs) selects the lead defaults and invokes the pinned npm Pi. [setup.sh](../setup.sh) installs dependencies and the launcher. |
 | What can a model ask for? | [pi/tools.ts](pi/tools.ts) registers the tools and asks the user for the root. [pi/job-tool.ts](pi/job-tool.ts) derives the allowed fields and help from `jobRules`, then dispatches the action. |
-| What does a role permit? | [core/config.ts](core/config.ts) loads profile defaults, user overrides and shared paths. [core/permissions.ts](core/permissions.ts) narrows capabilities for the workspace and lists allowed actions. [pi/workspace-tools.ts](pi/workspace-tools.ts) routes file and shell calls. |
+| What does a role permit? | [roles/](roles/) defines the built-in profiles, one markdown file each. [core/config.ts](core/config.ts) loads them, user overrides and shared paths. [core/permissions.ts](core/permissions.ts) narrows capabilities for the workspace and lists allowed actions. [pi/workspace-tools.ts](pi/workspace-tools.ts) routes file and shell calls. |
 | Which fields are saved or passed to a child? | [core/contracts.ts](core/contracts.ts) defines the assignment schema, job, run, result, artifact and session entry types. |
 | How does an assignment start, finish or stop? | [core/assignments.ts](core/assignments.ts) resolves inputs, scope, profile and worktree. [core/scheduling.ts](core/scheduling.ts) manages FIFO execution slots. [core/factory.ts](core/factory.ts) owns live tasks, parent relationships, collection, questions, steering and cancellation. |
 | Where do model calls happen? | [pi/child-session.ts](pi/child-session.ts) starts a Pi SDK session per child with Pi's public `DefaultResourceLoader`, selects its model, records usage, settles questions and results, and returns a missing result or out-of-scope edits to the child for repair. Pi runs the root conversation. |
-| Where do I change instructions or context size? | [pi/context.ts](pi/context.ts) builds prompts, shortens earlier tool output and defines the `submit_result` tool that ends a child's turn. [core/views.ts](core/views.ts) prepares summaries, inspection results and continuation data. |
+| Where do I change instructions or context size? | Role instructions are in [roles/](roles/). Shared prompt text and follow-ups are `## key` sections in [prompts/](prompts/), read by [pi/prompts.ts](pi/prompts.ts) with `{name}` placeholders. [pi/context.ts](pi/context.ts) selects sections for each role and workspace, shortens earlier tool output and defines the `submit_result` tool that ends a child's turn. [core/views.ts](core/views.ts) prepares summaries, inspection results and continuation data. |
 | What makes work eligible for a commit? | [core/jobs.ts](core/jobs.ts) creates and reopens jobs, publishes snapshots, accepts or rejects candidates, verifies and finishes. |
 | When are worktrees removed? | `releaseWorktree` in [workspace/git.ts](workspace/git.ts) removes a child's worktree once its patch is accepted or it changed nothing. [core/cleanup.ts](core/cleanup.ts) plans and applies the operator's `/prune`. `Factory.workspaceFor` restores a committed job's worktree from its branch on demand. |
 | How are files protected and patches applied? | [workspace/scope.ts](workspace/scope.ts) checks paths. [pi/workspace-tools.ts](pi/workspace-tools.ts) passes Pi's write and edit tools file operations that check the exact resolved target before writing. [workspace/git.ts](workspace/git.ts) manages worktrees, shared links, private indexes and commits. Every Git call is asynchronous because the lead and all children share one process. [workspace/patches.ts](workspace/patches.ts) captures, checks and applies diffs. |
@@ -47,7 +47,7 @@ The root and each domain lead use the same tools and job operations. [core/permi
 
 ## Changing a role or tool
 
-For a new specialization, extend an existing profile in `factory.json`. For example, the [user guide](README.md#profiles-and-delegation) defines an API reviewer. No new agent loop is needed.
+For a new specialization, extend an existing profile in `factory.json`. A new built-in role is a new file in [roles/](roles/). For example, the [user guide](README.md#profiles-and-delegation) defines an API reviewer. No new agent loop is needed.
 
 For a new job action, put permissions, field names and help together in `jobRules`. Implement the action in [core/jobs.ts](core/jobs.ts) and add its dispatch and any new argument types in [pi/job-tool.ts](pi/job-tool.ts). The `JobAction` type comes from the rules. Check an allowed role and a denied role in [permissions.test.ts](test/permissions.test.ts).
 

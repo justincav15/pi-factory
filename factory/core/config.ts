@@ -1,11 +1,12 @@
 // Configuration belongs to the launching user. Load profile defaults, user overrides and shared paths here.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readMarkdown } from "./markdown.ts";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
-const readTools = ["read", "grep", "find", "ls"];
-export const workspaceToolNames = [...readTools, "edit", "write", "bash"];
+export const workspaceToolNames = ["read", "grep", "find", "ls", "edit", "write", "bash"];
 const capabilities = ["delegate", "edit", "verify"] as const;
 export type Capability = (typeof capabilities)[number];
 
@@ -30,46 +31,25 @@ export interface FactoryConfig {
 	shared: string[];
 }
 
-export const defaultProfiles: Profiles = {
-	lead: {
-		model: "openai/gpt-6.3-astra",
-		thinking: "high",
-		tools: [...workspaceToolNames],
-		capabilities: [...capabilities],
-		instructions:
-			"Own the user's outcome. Resolve design questions and favor parallel workers for substantial implementation. Handle small or tightly coupled changes directly. Group related requests by ownership and account for every item.",
-	},
-	domainLead: {
-		model: "openai/gpt-6.2-sol",
-		thinking: "high",
-		tools: [...workspaceToolNames],
-		capabilities: [...capabilities],
-		instructions:
-			"Own this domain. Resolve its design questions, delegate independent implementation to workers and return one coherent result.",
-	},
-	scout: {
-		model: "openai/gpt-6.1-terra",
-		thinking: "low",
-		tools: [...readTools],
-		capabilities: [],
-		instructions: "Investigate the question. Cite files and symbols, gaps and any useful recommendation.",
-	},
-	worker: {
-		model: "openai/gpt-6.1-sol",
-		thinking: "medium",
-		tools: [...workspaceToolNames],
-		capabilities: ["edit", "verify"],
-		instructions: "Implement the assigned outcome. Choose local details, check acceptance and fix failures in scope.",
-	},
-	reviewer: {
-		model: "openai/gpt-6.2-sol",
-		thinking: "high",
-		tools: [...readTools, "bash"],
-		capabilities: ["verify"],
-		instructions:
-			"Independently assess the revision against requirements. Report concrete risks, regressions and unverified assumptions with evidence and severity.",
-	},
-};
+const profileFields = ["model", "thinking", "instructions", "tools", "capabilities"];
+
+/** One markdown file per role: settings in frontmatter, instructions before any `##` prompt section. */
+export function loadRoles(dir: string): Profiles {
+	const profiles: Profiles = {};
+	for (const file of readdirSync(dir)
+		.filter((name) => name.endsWith(".md"))
+		.sort()) {
+		const name = file.slice(0, -3);
+		const path = join(dir, file);
+		if (!/^[a-zA-Z][\w-]*$/.test(name)) throw new Error(`Invalid role file name ${path}`);
+		const { frontmatter, body } = readMarkdown(path);
+		if ("instructions" in frontmatter) throw new Error(`Write ${name} instructions as the body of ${path}`);
+		profiles[name] = validateProfile(name, { ...frontmatter, instructions: body }, path);
+	}
+	return profiles;
+}
+
+export const defaultProfiles = loadRoles(fileURLToPath(new URL("../roles", import.meta.url)));
 
 export const defaultShared = ["node_modules"];
 export const defaultVerifyTimeoutMinutes = 30;
@@ -111,7 +91,7 @@ export function loadConfig(dir: string): FactoryConfig {
 			if (!/^[a-zA-Z][\w-]*$/.test(name) || Object.hasOwn(Object.prototype, name) || !isRecord(spec)) {
 				throw new Error(`Invalid profile ${name} in ${path}`);
 			}
-			config.profiles[name] = parseProfile(name, spec);
+			config.profiles[name] = parseProfile(name, spec, path);
 		}
 	}
 	if (input.shared !== undefined) {
@@ -145,23 +125,26 @@ export function isModelName(name: string) {
 	return /^[^/\s]+\/\S+$/.test(name);
 }
 
-function parseProfile(name: string, spec: Record<string, unknown>): AgentProfile {
+function parseProfile(name: string, spec: Record<string, unknown>, path: string): AgentProfile {
 	const { extends: base = name, ...overrides } = spec;
 	if (typeof base !== "string" || !Object.hasOwn(defaultProfiles, base)) {
 		throw new Error(`Set extends to a built-in profile for ${name}.`);
 	}
-	const inherited = defaultProfiles[base];
-	for (const field of Object.keys(overrides)) {
-		if (!Object.hasOwn(inherited, field)) throw new Error(`Unknown profile field ${name}.${field}`);
+	return validateProfile(name, { ...defaultProfiles[base], ...overrides }, path);
+}
+
+function validateProfile(name: string, fields: Record<string, unknown>, path: string): AgentProfile {
+	for (const field of Object.keys(fields)) {
+		if (!profileFields.includes(field)) throw new Error(`Unknown profile field ${name}.${field} in ${path}`);
 	}
-	const fields: Record<string, unknown> = { ...inherited, ...overrides };
-	const { model, thinking, instructions, tools } = fields;
-	if (typeof model !== "string" || !isModelName(model)) throw new Error(`Invalid ${name}.model. Use provider/model.`);
-	if (!isChoice(thinking, THINKING_LEVELS)) throw new Error(`Invalid ${name}.thinking`);
-	if (typeof instructions !== "string") throw new Error(`Invalid ${name}.instructions`);
+	const { model, thinking, instructions, tools, capabilities: granted } = fields;
+	if (typeof model !== "string" || !isModelName(model))
+		throw new Error(`Invalid ${name}.model in ${path}. Use provider/model.`);
+	if (!isChoice(thinking, THINKING_LEVELS)) throw new Error(`Invalid ${name}.thinking in ${path}`);
+	if (typeof instructions !== "string") throw new Error(`Invalid ${name}.instructions in ${path}`);
 	if (!Array.isArray(tools) || !tools.every((tool) => isChoice(tool, workspaceToolNames)))
-		throw new Error(`Invalid ${name}.tools`);
-	if (!Array.isArray(fields.capabilities) || !fields.capabilities.every((item) => isChoice(item, capabilities)))
-		throw new Error(`Invalid ${name}.capabilities`);
-	return { model, thinking, instructions, tools: [...tools], capabilities: [...fields.capabilities] };
+		throw new Error(`Invalid ${name}.tools in ${path}`);
+	if (!Array.isArray(granted) || !granted.every((item) => isChoice(item, capabilities)))
+		throw new Error(`Invalid ${name}.capabilities in ${path}`);
+	return { model, thinking, instructions, tools: [...tools], capabilities: [...granted] };
 }

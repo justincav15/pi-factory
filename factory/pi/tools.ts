@@ -8,6 +8,7 @@ import { allowedJobActions } from "../core/permissions.ts";
 import { inspect, loadView, resultView } from "../core/views.ts";
 import { delivery, toolOutput } from "./context.ts";
 import { jobTool } from "./job-tool.ts";
+import { prompt } from "./prompts.ts";
 import { workspaceTools } from "./workspace-tools.ts";
 
 type GetFactory = () => Factory;
@@ -147,7 +148,7 @@ function askTool(getFactory: GetFactory, actor: string) {
 	});
 }
 
-const noAnswer = "No answer from the user. Decide within the original requirements and report the assumption.";
+const noAnswer = prompt("followups", "no-answer");
 const other = "Other (type an answer)";
 
 /** The user is the root's parent. Without a dialog-capable interface, the root decides alone. */

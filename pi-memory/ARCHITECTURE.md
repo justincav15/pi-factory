@@ -29,7 +29,7 @@ A correction such as `/memory correct staging-region Staging uses the east clust
 | Lookup tools and what each turn may read | [pi/tools.ts](src/pi/tools.ts) |
 | Optional child access and verification events | [pi/factory.ts](src/pi/factory.ts) |
 | Pi registry, trust and worker lifetime | [host.ts](src/host.ts) defines the dependencies. [pi/runtime.ts](src/pi/runtime.ts) supplies them. [pi/model.ts](src/pi/model.ts) resolves the exact provider and model. |
-| Prompts and per-pass inputs | [dreaming/prompts.ts](src/dreaming/prompts.ts) and [dreaming/passes.ts](src/dreaming/passes.ts) |
+| Prompts and per-pass inputs | [prompts/consolidate.md](prompts/consolidate.md), [prompts/curation.md](prompts/curation.md) and [dreaming/passes.ts](src/dreaming/passes.ts) |
 | Model output and publication rules | [dreaming/validation.ts](src/dreaming/validation.ts) checks structure. [dreaming/publication.ts](src/dreaming/publication.ts) decides what a dream may change. |
 | Lease, retries, scheduling and atomic publication | [dreaming/coordinator.ts](src/dreaming/coordinator.ts) and [storage/queue.ts](src/storage/queue.ts) |
 | SQLite schema, transactions, visibility, search and revision history | [storage/database.ts](src/storage/database.ts) and [storage/repository.ts](src/storage/repository.ts) |

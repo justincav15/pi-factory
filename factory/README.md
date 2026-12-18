@@ -89,7 +89,7 @@ Use `/report session` to include read-only investigations and planning before a 
 
 ## Profiles and delegation
 
-Edit `~/.pi/agent/factory.json` and restart. `--agent-dir` and `PI_CODING_AGENT_DIR` select another configuration directory. See [the installed defaults](factory.example.json) and [profile definitions](core/config.ts). Override just the fields you need. Arrays replace inherited arrays. The optional top-level `shared` array lists ignored repository paths, with globs, to link into worktrees, for example `["node_modules", "packages/*/node_modules"]`.
+Edit `~/.pi/agent/factory.json` and restart. `--agent-dir` and `PI_CODING_AGENT_DIR` select another configuration directory. See [the installed defaults](factory.example.json) and the built-in [role files](roles/). Override just the fields you need. Arrays replace inherited arrays. The optional top-level `shared` array lists ignored repository paths, with globs, to link into worktrees, for example `["node_modules", "packages/*/node_modules"]`.
 
 | Profile | Default model | Thinking | Responsibility |
 | --- | --- | --- | --- |
@@ -148,7 +148,7 @@ Seven tools provide the model interface.
 
 ### What reaches each model
 
-Built-in role text lives in [config.ts](core/config.ts). [context.ts](pi/context.ts) adds common guidance for leads and children. The root receives Factory’s Pi prompt section alongside its normal Pi instructions. Each child starts a separate Pi session with its role, assignment, original job requirements, selected artifacts and the trusted `AGENTS.md` at its workspace root when present. The parent conversation, `APPEND_SYSTEM.md`, user extensions and skills stay out of child sessions. Matching memory is added only to outgoing requests.
+Each built-in role is a markdown file in [roles/](roles/): model, thinking, tools and capabilities in the frontmatter, instructions in the body. [lead.md](roles/lead.md) also holds the root's own prompt sections. [prompts/](prompts/) holds the text every child receives, guidance shared by leads and children, and the follow-up messages sent when a model must answer children or submit a result. [context.ts](pi/context.ts) decides which sections apply. The root receives Factory’s Pi prompt section alongside its normal Pi instructions. Each child starts a separate Pi session with its role, assignment, original job requirements, selected artifacts and the trusted `AGENTS.md` at its workspace root when present. The parent conversation, `APPEND_SYSTEM.md`, user extensions and skills stay out of child sessions. Matching memory is added only to outgoing requests.
 
 All artifact previews share 4,500 characters per assignment. The full text stays available by exact ID through `inspect`. Large older tool outputs become pointers after three lead turns or eight child turns. Pi keeps the full results in the original session.
 
