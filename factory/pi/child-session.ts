@@ -161,7 +161,8 @@ async function promptUntilSettled(
 }
 
 async function outOfScope(run: Run, result: AgentResult) {
-	if (result.status !== "completed" || !run.base || run.assignment.workspace !== "edit") return;
+	if (result.status !== "completed" || !run.base || run.assignment.workspace !== "edit" || !run.assignment.scope)
+		return;
 	const paths = await git.diffPaths(run.cwd, run.base, await git.workingTree(run.cwd));
 	const outside = outsideScope(run.assignment.scope, paths);
 	if (outside.length) return text("followups", "out-of-scope", { paths: outside.join(", ") });
@@ -201,6 +202,8 @@ async function resources(
 		noSkills: true,
 		noPromptTemplates: true,
 		noThemes: true,
+		// agentsFilesOverride supplies the only context file. Skip the directory walk it would discard.
+		noContextFiles: true,
 		extensionFactories: [
 			(api) => {
 				// Project contributed context only on outgoing requests, never into the saved trace.

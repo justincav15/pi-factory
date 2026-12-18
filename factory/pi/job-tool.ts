@@ -96,10 +96,14 @@ async function executeJob(
 				previous,
 			});
 		}
-		case "accept":
-			return params.command === undefined
-				? jobs.acceptAll(factory, actor, params.ids ?? [], signal)
-				: jobs.acceptAndVerify(factory, actor, params.ids ?? [], required(params.command, "command"), signal);
+		case "accept": {
+			const ids = params.ids ?? [];
+			if (params.command !== undefined)
+				return jobs.acceptAndVerify(factory, actor, ids, required(params.command, "command"), signal);
+			// Report the IDs a conflict left unattempted, as acceptance with a check does.
+			const patches = await jobs.acceptAll(factory, actor, ids, signal);
+			return { patches, pending: ids.slice(patches.length) };
+		}
 		case "reject":
 			return jobs.reject(factory, actor, required(id, "assignment id"), required(params.reason, "reason"));
 		case "verify":
