@@ -6,7 +6,6 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
-import { manageWork } from "../core/work.ts";
 import { childRunner } from "../pi/child-session.ts";
 import { reportFor } from "../pi/report.ts";
 import { fixture } from "./fixture.ts";
@@ -28,7 +27,7 @@ test("direct delegation, a fresh kickoff and optional independent review produce
 		runtime.registerNativeProvider(faux.provider);
 		host.execute = childRunner(dir, new ModelRegistry(runtime), false, recordUsage);
 		const objective = "Write hello to greeting.txt";
-		const work = await manageWork(factory, { action: "create", request: objective });
+		const work = await factory.work.apply({ action: "create", request: objective });
 		const inputs: string[] = [];
 		if (strategy !== "worker") {
 			faux.setResponses([
@@ -57,7 +56,7 @@ test("direct delegation, a fresh kickoff and optional independent review produce
 			}
 		}
 		const job = await jobs.create(factory, { objective });
-		await manageWork(factory, { action: "update", id: work.id, jobId: job.id });
+		await factory.work.apply({ action: "update", id: work.id, jobId: job.id });
 		faux.setResponses([
 			(ctx) => {
 				const kickoff = JSON.stringify(ctx.messages);

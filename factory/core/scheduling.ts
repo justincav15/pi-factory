@@ -17,9 +17,21 @@ export class ChildSlots {
 	private readonly running = new Set<string>();
 	private readonly queued = new Map<string, () => void>();
 
+	private rescheduling = false;
+
 	constructor(state: SessionState, limit?: number) {
 		this.state = state;
 		this.limit = limit;
+		// Priority, dependencies, decisions and commits change eligibility. Admit once per burst of changes.
+		state.subscribe((change) => {
+			if (this.rescheduling || !this.queued.size) return;
+			if (change.kind !== "work" && change.kind !== "decision" && change.kind !== "job") return;
+			this.rescheduling = true;
+			queueMicrotask(() => {
+				this.rescheduling = false;
+				this.schedule();
+			});
+		});
 	}
 
 	get full() {

@@ -67,7 +67,7 @@ export function allowedWorkspaceTools(profile: AgentProfile) {
 	});
 }
 
-/** Read-only assignments lose all write and shell capabilities, even for a lead profile. */
+/** Read-only assignments lose all write and shell capabilities, even for a lead profile. Writable ones lose research. */
 export function resolveProfile(profiles: Profiles, assignment: Assignment) {
 	if (assignment.profile === LEAD) throw new Error("The lead profile is reserved for the root.");
 	if ("model" in assignment || "thinking" in assignment)
@@ -76,8 +76,9 @@ export function resolveProfile(profiles: Profiles, assignment: Assignment) {
 	const profile = structuredClone(profiles[assignment.profile]);
 	const workspace = assignment.workspace ?? (profile.capabilities.includes("edit") ? "edit" : "read");
 	if (workspace === "edit" && !profile.capabilities.includes("edit")) throw new Error("Profile cannot edit.");
-	if (workspace !== "edit") profile.capabilities = profile.capabilities.filter((capability) => capability !== "edit");
-	if (workspace === "read")
-		profile.capabilities = profile.capabilities.filter((capability) => capability !== "verify");
+	// External research is for read-only assignments, so it never mixes with a writable worktree.
+	const dropped =
+		workspace === "read" ? ["edit", "verify"] : workspace === "snapshot" ? ["edit", "research"] : ["research"];
+	profile.capabilities = profile.capabilities.filter((capability) => !dropped.includes(capability));
 	return { profile, workspace };
 }

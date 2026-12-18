@@ -2,11 +2,10 @@
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { planPrune, prune, type Worktree } from "../core/cleanup.ts";
-import { LEAD, runStatus } from "../core/contracts.ts";
+import { LEAD, openQuestion, runStatus } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import type { SessionState } from "../core/state.ts";
 import { artifactList, brief, inspect, loadView, pendingDecisions, workView } from "../core/views.ts";
-import { answerDecision, cancelTarget } from "../core/work.ts";
 import { reportCommand } from "./report.ts";
 
 export function displayStatus(ctx: ExtensionContext, state: SessionState) {
@@ -16,19 +15,24 @@ export function displayStatus(ctx: ExtensionContext, state: SessionState) {
 	const live = runs.filter((run) => !run.result);
 	const { running, queued, waiting, cost } = loadView(state, LEAD);
 	const open = workView(state);
-	const decisions = pendingDecisions(state).length;
+	const phase = (name: string) => open.filter((w) => w.phase === name).length;
+	// Attention: user decisions, unanswered direct questions and candidates waiting for review.
+	const questions = state.children(LEAD).filter((run) => openQuestion(run)).length;
+	const attention = pendingDecisions(state).length + questions + phase("review");
 	const activeOps = [...state.operations.values()].filter(
 		(op) => op.status === "queued" || op.status === "running",
 	).length;
+	const count = (value: number, label: string) => (value ? [`${value} ${label}`] : []);
 	const stats = [
 		"factory",
 		job?.branch ?? "no job",
-		...(open.length ? [`${open.length} open · ${open.filter((w) => w.phase === "blocked").length} blocked`] : []),
-		...(decisions ? [`${decisions} decision${decisions === 1 ? "" : "s"}`] : []),
-		...(activeOps ? [`${activeOps} operation${activeOps === 1 ? "" : "s"}`] : []),
 		`${running} running`,
-		...(queued ? [`${queued} queued`] : []),
-		...(waiting ? [`${waiting} waiting`] : []),
+		...count(phase("ready"), "ready"),
+		...count(phase("blocked"), "blocked"),
+		...count(attention, "attention"),
+		...count(queued, "queued"),
+		...count(waiting, "waiting"),
+		...count(activeOps, activeOps === 1 ? "operation" : "operations"),
 		`$${cost.toFixed(4)} delegated`,
 	];
 	ctx.ui.setStatus("factory", stats.join(" · "));
@@ -66,7 +70,7 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 			`Factory · ${join(agentDir, "factory.json")}`,
 			...Object.entries(factory.profiles).map(([name, profile]) => `${name}  ${profile.model}  ${profile.thinking}`),
 			"/report [job-id|session] [page]  /jobs  /agents  /artifacts  /inspect <id>",
-			factory.host.live
+			factory.detachedLead
 				? "Live · /work  /decisions  /answer <decision-id> <text>"
 				: "Foreground · waits for all assignments",
 			"/message <id> <text>  /cancel <id>  /prune [--yes]",
@@ -112,7 +116,7 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 	);
 	command("answer", "Answer a grouped decision", async (factory, args) => {
 		const [id, ...words] = args.split(/\s+/);
-		const result = await answerDecision(factory, id, words.join(" "));
+		const result = await factory.work.answer(id, words.join(" "));
 		pi.sendMessage(
 			{
 				customType: "factory.answer",
@@ -136,7 +140,7 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 		return outcome === "answered" ? `Answered ${id}` : "Steering queued.";
 	});
 	command("cancel", "Cancel a work item, operation or assignment subtree", async (factory, id) => {
-		await cancelTarget(factory, LEAD, id);
+		await factory.cancelTarget(LEAD, id);
 		return factory.state.operations.has(id) ? `Cancellation requested for ${id}` : `Stopped ${id}`;
 	});
 	command("prune", "Remove worktrees of committed jobs and settled assignments", async (factory, args, ctx) => {

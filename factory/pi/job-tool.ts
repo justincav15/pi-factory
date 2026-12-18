@@ -5,7 +5,6 @@ import { LEAD } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import * as jobs from "../core/jobs.ts";
 import { type JobAction, jobRules } from "../core/permissions.ts";
-import { manageWork } from "../core/work.ts";
 import { delivery, toolOutput } from "./context.ts";
 
 const optionalString = Type.Optional(Type.String());
@@ -58,23 +57,28 @@ export function jobTool(getFactory: () => Factory, actor: string, allowed: JobAc
 		async execute(_id, params, signal, _update, ctx) {
 			if (!allowed.includes(params.action)) throw new Error("Action unavailable.");
 			const factory = getFactory();
-			if (
-				actor === LEAD &&
-				factory.host.live &&
-				["accept", "reject", "verify", "finish", "snapshot", "reopen"].includes(params.action)
-			) {
+			if (actor === LEAD && factory.detachedLead && background.has(params.action)) {
 				const request: JobRequest = params;
 				const jobId = required(
 					params.action === "reopen" ? request.id : (request.jobId ?? factory.state.activeJobId),
 					"jobId",
 				);
-				return toolOutput(
-					factory.operations.enqueue(jobId, params.action, async (opSignal) => {
-						const output = await executeJob(factory, actor, { ...params, jobId }, ctx, opSignal);
+				// Quick actions on an idle branch answer in this turn. Anything else reports back when it ends.
+				const awaited = quick.has(params.action) && !factory.operations.busy(jobId);
+				let output: Awaited<ReturnType<typeof executeJob>> | undefined;
+				const op = factory.operations.enqueue(
+					jobId,
+					params.action,
+					async (opSignal) => {
+						output = await executeJob(factory, actor, { ...params, jobId }, ctx, opSignal);
 						if (operationFailed(output)) throw new Error(JSON.stringify(output));
 						return output;
-					}),
+					},
+					{ awaited, params: operationParams(request) },
 				);
+				if (!awaited) return toolOutput(op);
+				const ended = await factory.operations.settled(op.id);
+				return toolOutput(output ?? ended);
 			}
 			const result = await executeJob(factory, actor, params, ctx, signal);
 			if (ctx.hasUI && typeof result === "object" && "warning" in result && typeof result.warning === "string")
@@ -84,6 +88,17 @@ export function jobTool(getFactory: () => Factory, actor: string, allowed: JobAc
 			return params.action === "accept" ? delivery(result) : toolOutput(result);
 		},
 	});
+}
+
+// A detached lead runs these on the job's serial queue. Quick ones return inline when nothing is ahead of them.
+const background = new Set<JobAction>(["accept", "reject", "verify", "finish", "snapshot", "reopen"]);
+const quick = new Set<JobAction>(["reject", "snapshot"]);
+
+/** What the operation targets, for inspection. Content stays in the artifact it produces. */
+function operationParams({ id, ids, command, title, reason }: JobRequest) {
+	return Object.fromEntries(
+		Object.entries({ id, ids, command, title, reason }).filter(([, value]) => value !== undefined),
+	) as Record<string, string | string[]>;
 }
 
 // Conflict and check failures return useful evidence even when a command did not throw.
@@ -114,20 +129,19 @@ async function executeJob(
 					factory.state.children(LEAD).some((r) => r.work === item.id && !r.result))
 			)
 				throw new Error("Choose open, unbound work without active runs.");
+			// Tracked work and its job share one requirements artifact, so children read the request once.
 			const created = await jobs.create(factory, {
 				objective: required(params.objective, "objective"),
 				from: params.from,
-				requirements: params.requirements ?? (item ? factory.state.readArtifact(item.request) : undefined),
+				requirements: params.requirements,
+				requirementsRef: item && !params.requirements ? item.request : undefined,
 			});
-			if (factory.host.live || item) {
-				const work = await manageWork(
-					factory,
-					item
-						? { action: "update", id: item.id, jobId: created.id }
-						: { action: "create", jobId: created.id, request: params.requirements ?? created.objective },
-				);
-				return { ...created, work: work.id };
-			}
+			if (item) return { ...created, work: (await factory.work.amend(item.id, { jobId: created.id })).id };
+			if (factory.tracksWork)
+				return {
+					...created,
+					work: factory.work.create({ requestRef: created.requirements, jobId: created.id }).id,
+				};
 			return created;
 		}
 		case "init": {

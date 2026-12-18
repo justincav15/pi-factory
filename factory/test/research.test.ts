@@ -27,10 +27,8 @@ test("research is opt-in, scoped to trusted read-only scouts and saves bounded c
 		assert.equal(researchTool(f, run, true), undefined);
 		f.config.researchSources = config("https://docs.example/search?q={query}").researchSources;
 		assert.equal(researchTool(f, run, false), undefined);
-		assert.equal(
-			researchTool(f, { ...run, assignment: { ...run.assignment, profile: "domainLead" } }, true),
-			undefined,
-		);
+		assert.equal(researchTool(f, { ...run, profile: { ...run.profile, capabilities: [] } }, true), undefined);
+		assert.ok(researchTool(f, { ...run, assignment: { ...run.assignment, profile: "librarian" } }, true));
 		const tool = researchTool(f, run, true, async (url, init) => {
 			assert.equal(url, "https://docs.example/search?q=one%26two%3Dthree");
 			assert.equal(init?.redirect, "error");
@@ -40,7 +38,9 @@ test("research is opt-in, scoped to trusted read-only scouts and saves bounded c
 		const invoke = (source: string) =>
 			tool.execute("call", { source, query: "one&two=three" }, undefined, undefined, {} as ExtensionToolContext);
 		await assert.rejects(invoke("other"), /Unknown/);
-		await invoke("docs");
+		const output = await invoke("docs");
+		const text = output.content[0].type === "text" ? output.content[0].text : "";
+		assert.ok(text.length < 6000 && text.includes("Inspect"), text.slice(0, 200));
 		return agentResult("completed", "See evidence");
 	};
 	const id = await factory.delegate(LEAD, { profile: "scout", objective: "Research" });

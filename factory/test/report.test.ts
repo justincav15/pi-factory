@@ -6,7 +6,6 @@ import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import { agentResult, LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
-import { manageWork } from "../core/work.ts";
 import { formatReport, reportFor } from "../pi/report.ts";
 import { fixture } from "./fixture.ts";
 
@@ -123,7 +122,7 @@ test("session costs retain planning, failed attempts and shared lead usage exact
 		live: true,
 		maxConcurrentChildren: 1,
 	});
-	const item = await manageWork(factory, { action: "create", request: "Implement the public interface" });
+	const item = await factory.work.apply({ action: "create", request: "Implement the public interface" });
 	session.appendMessage(reply(100));
 	host.execute = async (f, r) => {
 		const { usage } = reply(50);
@@ -156,7 +155,7 @@ test("session costs retain planning, failed attempts and shared lead usage exact
 	const [plan] = await factory.collect(LEAD);
 	assert.equal(plan.status, "completed", plan.summary);
 	const job = await jobs.create(factory, { objective: "Interface" });
-	await manageWork(factory, { action: "update", id: item.id, jobId: job.id });
+	await factory.work.apply({ action: "update", id: item.id, jobId: job.id });
 	const worker = await factory.delegate(
 		LEAD,
 		{ profile: "worker", objective: "Implement", inputs: [plan.summary] },

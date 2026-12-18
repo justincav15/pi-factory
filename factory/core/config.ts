@@ -7,7 +7,7 @@ import { readMarkdown } from "./markdown.ts";
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export const workspaceToolNames = ["read", "grep", "find", "ls", "edit", "write", "bash"];
-const capabilities = ["delegate", "edit", "verify"] as const;
+const capabilities = ["delegate", "edit", "verify", "research"] as const;
 export type Capability = (typeof capabilities)[number];
 
 export interface AgentProfile {

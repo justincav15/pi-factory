@@ -96,6 +96,23 @@ export async function buildReport(
 		const items = jobWork(state, verified.id);
 		outcomes += items.length ? items.filter((w) => w.status === "done" && w.evidence).length : 1;
 	}
+	// Unbound work, such as an investigation, counts once it cites evidence.
+	if (!job) outcomes += [...state.work.values()].filter((w) => !w.job && w.status === "done" && w.evidence).length;
+	// Descendants inherit their root assignment's work, so each run is charged to one outcome.
+	const work = [...state.work.values()]
+		.filter((w) => !jobId || w.job === jobId)
+		.map((w) => {
+			const runs = [...state.runs.values()].filter((run) => run.work === w.id);
+			return {
+				id: w.id,
+				objective: w.objective,
+				job: w.job,
+				status: w.status,
+				runs: runs.length,
+				tokens: runs.reduce((sum, run) => sum + run.tokens, 0),
+				cost: runs.reduce((sum, run) => sum + run.cost, 0),
+			};
+		});
 	return {
 		job: job && { id: job.id, objective: job.objective, branch: job.branch, commit: job.commit },
 		elapsedMs,
@@ -106,6 +123,7 @@ export async function buildReport(
 		dispatchMs: [...dispatches.values()].reduce((sum, ms) => sum + ms, 0),
 		lead,
 		agents,
+		work,
 		tokens,
 		cost,
 		sharedLead,

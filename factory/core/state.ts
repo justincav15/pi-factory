@@ -14,7 +14,6 @@ import {
 	newId,
 	type Operation,
 	type Run,
-	type WorkChange,
 	type WorkItem,
 } from "./contracts.ts";
 
@@ -62,31 +61,22 @@ export class SessionState {
 	private readonly runsById = new Map<string, Run>();
 	private readonly artifactsByRef = new Map<ArtifactRef, Artifact>();
 	private readonly latestById = new Map<string, Artifact>();
+	private readonly workById = new Map<string, WorkItem>();
+	private readonly decisionsById = new Map<string, Decision>();
+	private readonly operationsById = new Map<string, Operation>();
 	private selectedJobId?: string;
-	private readonly items = new Map<string, WorkItem>();
-	private readonly choices = new Map<string, Decision>();
-	private readonly actions = new Map<string, Operation>();
-	readonly work: ReadonlyMap<string, WorkItem> = this.items;
-	readonly decisions: ReadonlyMap<string, Decision> = this.choices;
-	readonly operations: ReadonlyMap<string, Operation> = this.actions;
-
-	item(id: string) {
-		const item = this.items.get(id);
-		if (!item) throw new Error(`Unknown work item ${id}`);
-		return item;
-	}
-
-	save(change: WorkChange) {
-		this.record(change);
-	}
 
 	// Views can iterate these indexes. Writers must keep history and the other indexes in sync.
 	readonly jobs: ReadonlyMap<string, Job> = this.jobsById;
 	readonly runs: ReadonlyMap<string, Run> = this.runsById;
 	readonly artifacts: ReadonlyMap<ArtifactRef, Artifact> = this.artifactsByRef;
 	readonly latest: ReadonlyMap<string, Artifact> = this.latestById;
+	readonly work: ReadonlyMap<string, WorkItem> = this.workById;
+	readonly decisions: ReadonlyMap<string, Decision> = this.decisionsById;
+	readonly operations: ReadonlyMap<string, Operation> = this.operationsById;
 
 	private readonly append: (change: Change) => void;
+	private readonly listeners = new Set<(change: Change) => void>();
 	private readonly childIds = new Map<string, string[]>();
 	private readonly ownedRefs = new Map<string, ArtifactRef[]>();
 
@@ -110,14 +100,14 @@ export class SessionState {
 			usage.set(entry.run, total);
 		}
 		// A commit entry can reach disk before the follow-up work records.
-		for (const item of this.items.values()) {
+		for (const item of this.workById.values()) {
 			const job = item.job ? this.jobsById.get(item.job) : undefined;
 			if (item.status === "open" && job?.commit && job.check?.passed)
-				this.items.set(item.id, { ...item, status: "done", evidence: job.check.evidence });
+				this.workById.set(item.id, { ...item, status: "done", evidence: job.check.evidence });
 		}
-		for (const op of this.actions.values()) {
+		for (const op of this.operationsById.values()) {
 			if (op.status === "queued" || op.status === "running")
-				this.actions.set(op.id, {
+				this.operationsById.set(op.id, {
 					...op,
 					status: "interrupted",
 					summary: "Inspect the job and pending writes before retrying.",
@@ -146,13 +136,13 @@ export class SessionState {
 	private reduce(change: Change) {
 		switch (change.kind) {
 			case "work":
-				this.items.set(change.value.id, change.value);
+				this.workById.set(change.value.id, change.value);
 				break;
 			case "operation":
-				this.actions.set(change.value.id, change.value);
+				this.operationsById.set(change.value.id, change.value);
 				break;
 			case "decision":
-				this.choices.set(change.value.id, change.value);
+				this.decisionsById.set(change.value.id, change.value);
 				break;
 			case "select":
 				this.selectedJobId = change.value;
@@ -187,6 +177,25 @@ export class SessionState {
 		// Keep Pi history separate from the live objects returned to tool handlers.
 		this.append(structuredClone(change));
 		this.reduce(change);
+		for (const listener of this.listeners) listener(change);
+	}
+
+	/** Observe recorded changes after they are persisted and applied. Replay notifies nobody. */
+	subscribe(listener: (change: Change) => void) {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+
+	saveWork(item: WorkItem) {
+		this.record({ kind: "work", value: item });
+	}
+
+	saveDecision(decision: Decision) {
+		this.record({ kind: "decision", value: decision });
+	}
+
+	saveOperation(operation: Operation) {
+		this.record({ kind: "operation", value: operation });
 	}
 
 	bindWorkspace(id: string, cwd: string, base: string) {
@@ -231,6 +240,24 @@ export class SessionState {
 		const job = id && this.jobs.get(id);
 		if (!job) throw new Error(id ? `Unknown job ${id}` : "Create or select a job first.");
 		return job;
+	}
+
+	item(id: string): WorkItem {
+		const item = this.work.get(id);
+		if (!item) throw new Error(`Unknown work item ${id}`);
+		return item;
+	}
+
+	decision(id: string): Decision {
+		const decision = this.decisions.get(id);
+		if (!decision) throw new Error(`Unknown decision ${id}`);
+		return decision;
+	}
+
+	operation(id: string): Operation {
+		const operation = this.operations.get(id);
+		if (!operation) throw new Error(`Unknown operation ${id}`);
+		return operation;
 	}
 
 	run(id: string): Run {
@@ -295,6 +322,11 @@ export class SessionState {
 		if (createHash("sha256").update(content).digest("hex") !== artifact.digest)
 			throw new Error(`Artifact integrity check failed for ${key}`);
 		return content;
+	}
+
+	/** The latest revision of the artifact a reference names. */
+	current(key: ArtifactRef): ArtifactRef {
+		return artifactRef(this.latest.get(this.artifact(key).id)!);
 	}
 
 	staleInputs(inputs: ArtifactRef[]): ArtifactRef[] {

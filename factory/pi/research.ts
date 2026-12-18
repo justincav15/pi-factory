@@ -1,4 +1,4 @@
-// Let trusted scouts fetch bounded, citable evidence from user-configured search endpoints.
+// Let trusted read-only researchers fetch bounded, citable evidence from user-configured search endpoints.
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { currentInputs, type Run } from "../core/contracts.ts";
@@ -6,12 +6,26 @@ import type { Factory } from "../core/factory.ts";
 import { toolOutput } from "./context.ts";
 
 const maxBytes = 64 * 1024;
+const previewChars = 4000;
+
+/** A stable, bounded reading of the response. The artifact keeps the exact body. */
+function preview(text: string, html: boolean) {
+	const plain = html
+		? text
+				.replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
+				.replace(/<[^>]*>/g, " ")
+				.replace(/&nbsp;/g, " ")
+				.replace(/\s+/g, " ")
+				.trim()
+		: text;
+	return plain.length > previewChars ? `${plain.slice(0, previewChars)}…` : plain;
+}
 
 export function researchTool(factory: Factory, run: Run, trusted: boolean, request: typeof fetch = fetch) {
 	const sources = factory.config.researchSources;
 	if (
 		!trusted ||
-		run.assignment.profile !== "scout" ||
+		!run.profile.capabilities.includes("research") ||
 		run.assignment.workspace !== "read" ||
 		!sources ||
 		!Object.keys(sources).length
@@ -37,12 +51,11 @@ export function researchTool(factory: Factory, run: Run, trusted: boolean, reque
 				signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
 				headers: { Accept: "application/json, text/plain, text/html" },
 			});
+			const type = response.headers.get("content-type") ?? "";
 			if (
 				!response.ok ||
 				!response.body ||
-				!/^(application\/(?:[\w.+-]+\+)?json|text\/(?:plain|html|markdown))(;|$)/i.test(
-					response.headers.get("content-type") ?? "",
-				)
+				!/^(application\/(?:[\w.+-]+\+)?json|text\/(?:plain|html|markdown))(;|$)/i.test(type)
 			) {
 				await response.body?.cancel();
 				throw new Error(`Research request failed or returned unsupported content (HTTP ${response.status}).`);
@@ -82,7 +95,13 @@ export function researchTool(factory: Factory, run: Run, trusted: boolean, reque
 				content: JSON.stringify(evidence, null, 2),
 				inputs: currentInputs(factory.state.run(run.id)),
 			});
-			return toolOutput({ ref, ...evidence });
+			const { untrustedText, ...cited } = evidence;
+			return toolOutput({
+				ref,
+				...cited,
+				untrustedPreview: preview(untrustedText, /^text\/html/i.test(type)),
+				more: `Inspect ${ref} for the full response.`,
+			});
 		},
 	});
 }

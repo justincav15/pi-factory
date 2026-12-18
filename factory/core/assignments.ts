@@ -23,19 +23,23 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 	const owner = parent === LEAD ? undefined : factory.state.run(parent);
 	if (owner && (target.work || target.jobId)) throw new Error("Children inherit their job and work.");
 	const selected = target.jobId ?? factory.jobIdFor(parent);
-	const implicit =
-		parent === LEAD && !target.work && selected && factory.host.live
+	// A job with exactly one open item needs no work ID. Deferred work is never picked implicitly.
+	const unfinished =
+		parent === LEAD && !target.work && selected && factory.tracksWork
 			? jobWork(factory.state, selected).filter((w) => w.status === "open" || w.status === "deferred")
 			: [];
-	if (implicit.length > 1) throw new Error("Choose the work ID for this shared job.");
-	const work = owner?.work ?? target.work ?? implicit[0]?.id;
+	if (unfinished.length > 1) throw new Error("Choose the work ID for this shared job.");
+	if (unfinished[0]?.status === "deferred")
+		throw new Error(`Work ${unfinished[0].id} is deferred. Resume it or create new work for this job.`);
+	const work = owner?.work ?? target.work ?? unfinished[0]?.id;
 	const item = work ? factory.state.item(work) : undefined;
 	const job = item ? item.job : (target.jobId ?? factory.jobIdFor(parent));
 	if (item && target.jobId && target.jobId !== job) throw new Error("Wrong job for work.");
 	if (item && ["done", "cancelled"].includes(item.status)) throw new Error("Work is closed.");
-	if (item && !factory.host.live && blockers(factory.state, item).length)
+	if (item && !factory.tracksWork && blockers(factory.state, item).length)
 		throw new Error("Resolve work blockers in a live session before foreground dispatch.");
-	const requirements = job ? [factory.state.job(job).requirements] : [];
+	// Tracked work may revise the job's requirements. Pin the latest revision once.
+	const requirements = job ? [factory.state.current(factory.state.job(job).requirements)] : [];
 	const validated = new Set<string>();
 	const sources: Partial<Record<"read" | "write", Promise<string>>> = {};
 	let snapshot: Promise<string> | undefined;
@@ -72,7 +76,7 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 		if (workspace === "edit") factory.requireCapability(parent, "edit");
 		if (owner?.assignment.workspace === "read" && workspace !== "read")
 			throw new Error("Read-only assignments can delegate only read-only work.");
-		if (job && parent === LEAD) factory.operations.assertMutable(job);
+		if (job && parent === LEAD) factory.assertJobOpen(job, { allowFinished: true });
 		const scope = normalizeScope(assignment.scope) ?? owner?.assignment.scope;
 		if (scope) checkScope(owner?.assignment.scope, scope);
 		if (assignment.reassigns !== undefined && factory.state.child(parent, assignment.reassigns).job !== job)
@@ -97,11 +101,13 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 		const source = await sources[access];
 		if (work && factory.state.item(work) !== item)
 			throw new Error("Work changed while preparing. Inspect before retrying.");
-		if (job && parent === LEAD) factory.operations.assertMutable(job);
+		if (job && parent === LEAD) factory.assertJobOpen(job, { allowFinished: true });
 		const deferred = item && blockers(factory.state, item).length;
 		// A live edit may spend minutes waiting on dependencies. Share the batch snapshot from first admission.
 		const base =
-			deferred || (factory.host.live && workspace === "edit") ? undefined : await baseFor(source, workspace, inputs);
+			deferred || (factory.baseAtAdmission && workspace === "edit")
+				? undefined
+				: await baseFor(source, workspace, inputs);
 		const run: Run = {
 			work,
 			id,

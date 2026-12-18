@@ -6,7 +6,7 @@ import { checkScope } from "../workspace/scope.ts";
 import { type Candidate, currentInputs, type Job, LEAD, newId, type Run } from "./contracts.ts";
 import type { Factory } from "./factory.ts";
 import type { ArtifactDraft } from "./state.ts";
-import { assertReadyToFinish, decisionRefs, finishWork, workVersion } from "./work.ts";
+import { assertReadyToFinish, decisionRefs, workVersion } from "./work.ts";
 
 /** The Pi adapter confirms with the user before calling this. */
 export async function initialize(factory: Factory) {
@@ -17,13 +17,15 @@ export async function initialize(factory: Factory) {
 interface NewJob {
 	objective: string;
 	requirements?: string;
+	/** Existing requirements, such as a tracked work request, instead of publishing a copy. */
+	requirementsRef?: string;
 	from?: string;
 }
 
 /** The job, plus a warning for the operator when configured shared paths could not be linked. */
 export async function create(
 	factory: Factory,
-	{ objective, requirements = objective, from }: NewJob,
+	{ objective, requirements = objective, requirementsRef, from }: NewJob,
 ): Promise<Job & { warning?: string }> {
 	factory.requireJobAction(LEAD, "create");
 	if (!objective.trim()) throw new Error("Specify the job objective.");
@@ -44,14 +46,17 @@ export async function create(
 		await factory.shared(),
 		branch,
 	);
-	const original = state.publish({
-		owner: LEAD,
-		job: id,
-		kind: "requirements",
-		title: "Original requirements",
-		content: requirements,
-		summary: objective,
-	});
+	if (requirementsRef) state.artifactFor(LEAD, requirementsRef);
+	const original =
+		requirementsRef ??
+		state.publish({
+			owner: LEAD,
+			job: id,
+			kind: "requirements",
+			title: "Original requirements",
+			content: requirements,
+			summary: objective,
+		});
 	const job: Job = { id, objective, requirements: original, repositoryRoot, branch, cwd, base };
 	state.saveJob(job);
 	state.selectJob(id);
@@ -82,8 +87,9 @@ export async function reopen(factory: Factory, id: string): Promise<Job> {
 	factory.requireJobAction(LEAD, "reopen");
 	const job = factory.state.job(id);
 	// An open job only needs selecting. Its verification still describes its tree.
+	// A detached lead targets jobs explicitly, so reopening leaves its selection alone.
 	if (!job.commit) {
-		if (!factory.host.live) factory.state.selectJob(id);
+		if (!factory.detachedLead) factory.state.selectJob(id);
 		return job;
 	}
 	// A pruned worktree is restored from its branch here.
@@ -91,7 +97,7 @@ export async function reopen(factory: Factory, id: string): Promise<Job> {
 	if ((await git.head(job.cwd)) !== job.commit) throw new Error("Finished branch moved. Inspect before continuing.");
 	const reopened = { ...job, commit: undefined, check: undefined };
 	factory.state.saveJob(reopened);
-	if (!factory.host.live) factory.state.selectJob(id);
+	if (!factory.detachedLead) factory.state.selectJob(id);
 	return reopened;
 }
 
@@ -132,7 +138,7 @@ export async function snapshot(factory: Factory, actor: string, options: Snapsho
 		content,
 		summary: paths.join(", "),
 		tree,
-		inputs: options.inputs ?? (run ? currentInputs(run) : [job.requirements]),
+		inputs: options.inputs ?? (run ? currentInputs(run) : [factory.state.current(job.requirements)]),
 		previous: options.previous,
 	});
 	return { ref, tree, files: paths.length };
@@ -321,7 +327,8 @@ async function checkTree(
 	if (actor === LEAD) {
 		const current = state.job(job);
 		state.saveJob({ ...current, check });
-		factory.host.onVerification?.({ job: current.id, command, passed });
+		const operation = factory.operations.running(current.id);
+		factory.host.onVerification?.({ job: current.id, command, passed, ...(operation && { operation }) });
 	} else {
 		state.updateRun(actor, { check });
 	}
@@ -366,7 +373,7 @@ export async function finish(factory: Factory, title?: string, jobId?: string): 
 		const commit = await git.commitVerifiedTree(job.cwd, job.branch, check.tree, title || job.objective);
 		const finished = { ...job, commit };
 		state.saveJob(finished);
-		finishWork(factory, job.id, check.evidence);
+		factory.work.finished(job.id, check.evidence);
 		return finished;
 	});
 }
@@ -379,7 +386,7 @@ function assertIntegrationsSettled(factory: Factory, actor: string, jobId?: stri
 			child.job === jobId &&
 			(!child.result ||
 				child.pending ||
-				(factory.host.live && child.candidate && !child.integrated && !child.rejection))
+				(factory.requiresDisposition && child.candidate && !child.integrated && !child.rejection))
 		)
 			throw new Error("Resolve running assignments and pending integrations first.");
 	}

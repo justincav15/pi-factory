@@ -55,6 +55,11 @@ export function formatReport(report: FactoryReport, page = 1): string {
 		lines.push(
 			`${report.verifiedOutcomes} verified outcomes · ${money(report.costPerVerifiedOutcome!)} each${report.verifiedPerHour === null ? "" : ` · ${report.verifiedPerHour.toFixed(2)}/h`}`,
 		);
+	for (const item of report.work.slice(0, 8))
+		lines.push(
+			`${item.id} ${item.status} · ${item.runs} runs · ${money(item.cost)} · ${brief(item.objective.replace(/\s+/g, " "), 60)}`,
+		);
+	if (report.work.length > 8) lines.push(`${report.work.length - 8} more work items`);
 	if (report.verificationFailures) lines.push(`Failed checks ${report.verificationFailures}`);
 	if (report.questions.children || report.questions.user)
 		lines.push(`Questions ${report.questions.children} from children · ${report.questions.user} to the user`);

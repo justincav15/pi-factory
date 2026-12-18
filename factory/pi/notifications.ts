@@ -18,7 +18,8 @@ export function notifications(pi: ExtensionAPI, state: SessionState) {
 	function changed(change: Change) {
 		if (closed) return;
 		let key: string | undefined;
-		if (change.kind === "operation" && change.value.ended) key = change.value.id;
+		// The lead already saw an awaited outcome in its own tool result.
+		if (change.kind === "operation" && change.value.ended && !change.value.awaited) key = change.value.id;
 		if (change.kind === "run" && change.value.parent === LEAD) {
 			const run = change.value;
 			const question = openQuestion(run);

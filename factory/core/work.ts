@@ -3,12 +3,14 @@ import { createHash } from "node:crypto";
 import { type Static, Type } from "typebox";
 import { workingTree } from "../workspace/git.ts";
 import {
+	type ArtifactRef,
 	currentInputs,
 	type Decision,
 	LEAD,
 	newId,
 	openQuestion,
 	type QuestionRequest,
+	type Run,
 	type WorkItem,
 } from "./contracts.ts";
 import type { Factory } from "./factory.ts";
@@ -25,14 +27,27 @@ export const workSchema = Type.Object(
 		jobId: Type.Optional(text),
 		priority: Type.Optional(Type.Enum(["low", "normal", "urgent"] as const, { type: "string" })),
 		after: Type.Optional(Type.Array(text, { description: "Replace dependencies with these work IDs." })),
-		evidence: Type.Optional(text),
+		evidence: Type.Optional(Type.String({ pattern: "\\S", description: "Artifact reference, for unbound work." })),
 	},
 	{ additionalProperties: false },
 );
-type WorkRequest = Static<typeof workSchema>;
+export type WorkRequest = Static<typeof workSchema>;
 
+interface Revision {
+	request?: string;
+	jobId?: string;
+	priority?: WorkItem["priority"];
+	after?: string[];
+}
+
+// Queries read only recorded state, so views and scheduling share them without a live Factory.
+
+/** Unfinished prerequisites, a non-open status and unanswered decisions. A cancelled prerequisite never clears. */
 export function blockers(state: SessionState, item: WorkItem) {
-	const reasons = item.after.filter((id) => state.item(id).status !== "done");
+	const reasons = item.after.flatMap((id) => {
+		const status = state.item(id).status;
+		return status === "done" ? [] : [status === "cancelled" ? `${id}:cancelled` : id];
+	});
 	if (item.status !== "open") reasons.push(item.status);
 	for (const decision of state.decisions.values())
 		if (!decision.dismissed && !decision.answer && decision.work.includes(item.id)) reasons.push(decision.id);
@@ -64,187 +79,14 @@ export function workVersion(state: SessionState, job: string) {
 		.digest("hex");
 }
 
-function validateDependencies(state: SessionState, id: string, after: string[]) {
-	const seen = new Set<string>();
-	const remaining = [...after];
-	for (const key of remaining) {
-		if (key === id) throw new Error("Circular work dependency.");
-		if (seen.has(key)) continue;
-		seen.add(key);
-		remaining.push(...state.item(key).after);
-	}
-}
-
-export async function manageWork(factory: Factory, params: WorkRequest) {
-	const { state } = factory;
-	const { action, request, jobId } = params;
-	const prior = action === "create" ? undefined : state.item(params.id ?? "");
-	if (!prior && !request?.trim()) throw new Error("Supply the original request.");
-	if (prior && (prior.status === "cancelled" || prior.status === "done"))
-		throw new Error("Create a follow-up for closed work.");
-	if (action !== "create" && action !== "update" && (request || jobId || params.priority || params.after))
-		throw new Error("Use update to revise work.");
-	if (prior?.job && jobId && prior.job !== jobId) throw new Error("Work already belongs to another job.");
-	const job = jobId ?? prior?.job;
-	if (job) {
-		if (state.job(job).commit) throw new Error("Reopen the finished branch first.");
-		factory.operations.assertMutable(job);
-	}
-	const id = prior?.id ?? newId("work");
-	const after = [...new Set(params.after ?? prior?.after ?? [])];
-	validateDependencies(state, id, after);
-	const owners = state.children(LEAD).filter((r) => r.work === id && !r.result);
-	if (owners.length && job !== prior?.job)
-		throw new Error("Collect the live planning assignment before binding a branch.");
-	if (action === "complete" && prior) {
-		if (owners.length || blockers(state, prior).length)
-			throw new Error("Resolve outstanding assignments and decisions first.");
-		if (job) {
-			const checked = state.job(job);
-			if (
-				!factory.currentCheck(job) ||
-				checked.check?.tree !== (await workingTree(checked.cwd)) ||
-				state.item(id) !== prior ||
-				state.job(job) !== checked ||
-				!factory.currentCheck(job) ||
-				state
-					.children(LEAD)
-					.some(
-						(r) =>
-							r.job === job &&
-							(r.pending || (r.work === id && (!r.result || (r.candidate && !r.rejection && !r.integrated)))),
-					)
-			)
-				throw new Error("Resolve outstanding patches and verify the combined job first.");
-			factory.operations.assertMutable(job);
-		}
-		if (!job && !params.evidence?.trim()) throw new Error("Cite the outcome or evidence to complete read-only work.");
-	}
-	const objective = prior?.objective ?? request ?? "";
-	const now = Date.now();
-	const ref = request
-		? state.publish({
-				owner: LEAD,
-				kind: "request",
-				title: objective.slice(0, 100),
-				summary: request,
-				previous: prior?.request,
-				content: prior ? `${state.readArtifact(prior.request)}\n\nAmendment\n${request}` : request,
-			})
-		: prior!.request;
-	const transitions = {
-		create: "open",
-		update: prior?.status ?? "open",
-		complete: "done",
-		cancel: "cancelled",
-		defer: "deferred",
-		resume: "open",
-	} as const;
-	const item: WorkItem = {
-		id,
-		objective,
-		request: ref,
-		job,
-		priority: params.priority ?? prior?.priority ?? "normal",
-		after,
-		created: prior?.created ?? now,
-		updated: now,
-		status: transitions[action],
-		evidence: action === "complete" ? (job ? state.job(job).check?.evidence : params.evidence) : undefined,
-	};
-	state.save({ kind: "work", value: item });
-	if (action === "cancel") {
-		for (const decision of state.decisions.values()) {
-			if (
-				!decision.dismissed &&
-				!decision.answer &&
-				decision.work.includes(id) &&
-				decision.work.every((key) => state.item(key).status === "cancelled")
-			)
-				state.save({ kind: "decision", value: { ...decision, dismissed: true } });
-		}
-		await Promise.all(owners.map((r) => factory.cancel(LEAD, r.id)));
-	} else if (prior && request) {
-		// A result that won the race keeps its old pins and will be flagged as stale.
-		const deliveries = await Promise.allSettled(
-			owners.map((r) => factory.message(LEAD, r.id, `Requirements amended: ${request}`, [ref], "steer")),
-		);
-		const missed = owners.filter((_, i) => deliveries[i].status === "rejected").map((r) => r.id);
-		if (missed.length) {
-			factory.slots.schedule();
-			return { ...item, missed };
-		}
-	}
-	factory.slots.schedule();
-	return item;
-}
-
-export function raiseDecision(factory: Factory, request: QuestionRequest, work: string[] = [], ids: string[] = []) {
-	const { state } = factory;
-	const questions = [...new Set(ids)].map((run) => {
-		const child = state.child(LEAD, run);
-		const q = openQuestion(child);
-		if (!q?.id) throw new Error(`No open question from ${run}`);
-		if ([...state.decisions.values()].some((d) => !d.answer && d.questions.some((entry) => entry.id === q.id)))
-			throw new Error("Question already forwarded.");
-		return { run, id: q.id };
-	});
-	const affected = [...new Set([...work, ...ids.flatMap((id) => state.run(id).work ?? [])])];
-	for (const id of affected) {
-		const w = state.item(id);
-		if (w.job) factory.operations.assertMutable(w.job);
-		if (w.status === "cancelled" || w.status === "done") throw new Error("Work is closed.");
-	}
-	const decision: Decision = { ...request, id: newId("decision"), created: Date.now(), work: affected, questions };
-	state.save({ kind: "decision", value: decision });
-	return decision;
-}
-
-export async function answerDecision(factory: Factory, id: string, answer: string) {
-	const { state } = factory;
-	const decision = state.decisions.get(id);
-	if (!decision || decision.dismissed || decision.answer || !answer.trim())
-		throw new Error("Choose an open decision and supply an answer.");
-	const evidence = state.publish({
-		owner: LEAD,
-		kind: "decision",
-		title: decision.question.slice(0, 120),
-		summary: answer,
-		content: JSON.stringify({ id, question: decision.question, answer }),
-	});
-	state.save({ kind: "decision", value: { ...decision, answer, evidence } });
-	const recipients = decision.questions.filter((q) => openQuestion(state.run(q.run))?.id === q.id);
-	const owners = state
-		.children(LEAD)
-		.filter((r) => !r.result && r.work && decision.work.includes(r.work) && !recipients.some((q) => q.run === r.id));
-	const deliveries = await Promise.allSettled([
-		...recipients.map((q) => factory.message(LEAD, q.run, answer, [evidence], q.id)),
-		...owners.map((r) =>
-			factory.message(LEAD, r.id, `User decision on "${decision.question}": ${answer}`, [evidence], "steer"),
-		),
-	]);
-	const resumed = recipients.filter((_, i) => deliveries[i].status === "fulfilled").map((q) => q.run);
-	factory.slots.schedule();
-	return {
-		id,
-		answer,
-		work: decision.work,
-		resumed,
-		evidence,
-		missed: [
-			...decision.questions.filter((q) => !resumed.includes(q.run)).map((q) => q.run),
-			...owners.filter((_, i) => deliveries[i + recipients.length].status === "rejected").map((r) => r.id),
-		],
-	};
-}
-
+/** Deferred work stays open for a later job. Everything else must be reconciled before its job commits. */
 export function assertReadyToFinish(state: SessionState, job: string) {
 	for (const d of state.decisions.values()) {
 		if (!d.answer && d.questions.some((q) => state.run(q.run).job === job && !state.run(q.run).result))
 			throw new Error(`Resolve decision ${d.id}`);
 	}
 	for (const item of jobWork(state, job)) {
-		if (item.status === "cancelled" || item.status === "done") continue;
+		if (item.status !== "open") continue;
 		if (blockers(state, item).length) throw new Error(`Resolve work blockers for ${item.id}`);
 		const owners = state.children(LEAD).filter((r) => r.work === item.id);
 		if (
@@ -260,16 +102,282 @@ export function assertReadyToFinish(state: SessionState, job: string) {
 	}
 }
 
-export function finishWork(factory: Factory, job: string, evidence: string) {
-	for (const item of jobWork(factory.state, job)) {
-		if (item.status === "open")
-			factory.state.save({ kind: "work", value: { ...item, status: "done", updated: Date.now(), evidence } });
-	}
-	factory.slots.schedule();
-}
+/** Owns every change to work items and decisions. Scheduling follows the recorded changes on its own. */
+export class WorkCoordinator {
+	private readonly factory: Factory;
 
-export async function cancelTarget(factory: Factory, actor: string, id: string) {
-	if (actor === LEAD && factory.state.operations.has(id)) factory.operations.cancel(id);
-	else if (actor === LEAD && factory.state.work.has(id)) await manageWork(factory, { id, action: "cancel" });
-	else await factory.cancel(actor, id);
+	constructor(factory: Factory) {
+		this.factory = factory;
+	}
+
+	private get state() {
+		return this.factory.state;
+	}
+
+	/** The work tool's single schema. Each action maps to one method. */
+	async apply(params: WorkRequest) {
+		const { action, id, request, jobId, priority, after, evidence } = params;
+		if (action === "create") return this.create({ request, jobId, priority, after });
+		const target = id ?? "";
+		if (action === "update") return this.amend(target, { request, jobId, priority, after });
+		if (request || jobId || priority || after) throw new Error("Use update to revise work.");
+		if (action !== "complete" && evidence) throw new Error("Only complete takes evidence.");
+		switch (action) {
+			case "defer":
+				return this.transition(target, "deferred");
+			case "resume":
+				return this.transition(target, "open");
+			case "cancel":
+				return this.cancel(target);
+			case "complete":
+				return this.complete(target, evidence);
+		}
+	}
+
+	/** Record a requested outcome. requestRef reuses a job's requirements instead of publishing a copy. */
+	create({
+		request = "",
+		requestRef,
+		jobId,
+		priority = "normal",
+		after = [],
+	}: Revision & { requestRef?: ArtifactRef }) {
+		const { state } = this;
+		const existing = requestRef && state.artifactFor(LEAD, requestRef) && requestRef;
+		if (!existing && !request.trim()) throw new Error("Supply the original request.");
+		if (jobId) this.factory.assertJobOpen(jobId);
+		const id = newId("work");
+		const dependencies = this.dependencies(id, after);
+		const objective = existing ? state.artifact(existing).summary : request;
+		const ref =
+			existing ??
+			state.publish({
+				owner: LEAD,
+				kind: "request",
+				title: objective.slice(0, 100),
+				summary: request,
+				content: request,
+			});
+		const now = Date.now();
+		const item: WorkItem = {
+			id,
+			objective,
+			request: ref,
+			job: jobId,
+			priority,
+			after: dependencies,
+			created: now,
+			updated: now,
+			status: "open",
+		};
+		state.saveWork(item);
+		return item;
+	}
+
+	/** Amend requirements, bind a branch, reprioritize or replace dependencies. Live owners receive the amendment. */
+	async amend(id: string, { request, jobId, priority, after }: Revision) {
+		const { state } = this;
+		const prior = this.open(id);
+		const owners = this.owners(id);
+		let job = prior.job;
+		if (jobId && jobId !== prior.job) {
+			// Deferred work can move to a later job. Anything else keeps the branch its evidence describes.
+			if (prior.job && prior.status !== "deferred") throw new Error("Work already belongs to another job.");
+			if (owners.length) throw new Error("Collect the live planning assignment before binding a branch.");
+			job = jobId;
+		}
+		if (job) this.factory.assertJobOpen(job);
+		let ref = prior.request;
+		if (request) {
+			const previous = state.artifact(prior.request);
+			ref = state.publish({
+				owner: LEAD,
+				job: previous.job,
+				kind: previous.kind,
+				title: previous.title,
+				summary: request,
+				previous: prior.request,
+				content: `${state.readArtifact(prior.request)}\n\nAmendment\n${request}`,
+			});
+		}
+		const item = this.save(prior, {
+			request: ref,
+			job,
+			priority: priority ?? prior.priority,
+			after: after ? this.dependencies(id, after, prior.after) : prior.after,
+		});
+		if (!request) return item;
+		// A result that won the race keeps its old pins and will be flagged as stale.
+		const deliveries = await Promise.allSettled(
+			owners.map((r) => this.factory.steer(LEAD, r.id, `Requirements amended: ${request}`, [ref])),
+		);
+		const missed = owners.filter((_, i) => deliveries[i].status === "rejected").map((r) => r.id);
+		return missed.length ? { ...item, missed } : item;
+	}
+
+	/** Stop the work's runs and dismiss decisions that only it was waiting on. Dependents are reported, not changed. */
+	async cancel(id: string) {
+		const { state } = this;
+		const prior = this.open(id);
+		if (prior.job) this.factory.assertJobOpen(prior.job);
+		const item = this.save(prior, { status: "cancelled" });
+		for (const decision of state.decisions.values()) {
+			if (
+				!decision.dismissed &&
+				!decision.answer &&
+				decision.work.includes(id) &&
+				decision.work.every((key) => state.item(key).status === "cancelled")
+			)
+				state.saveDecision({ ...decision, dismissed: true });
+		}
+		await Promise.all(this.owners(id).map((r) => this.factory.cancel(LEAD, r.id)));
+		const dependents = [...state.work.values()]
+			.filter((w) => (w.status === "open" || w.status === "deferred") && w.after.includes(id))
+			.map((w) => w.id);
+		return dependents.length ? { ...item, dependents } : item;
+	}
+
+	/**
+	 * Close one item before its job finishes. Bound work needs a current verification of the combined tree and no
+	 * unresolved patch for it. Unbound work cites an artifact as evidence.
+	 */
+	async complete(id: string, evidence?: ArtifactRef) {
+		const { factory, state } = this;
+		const prior = this.open(id);
+		if (this.owners(id).length || blockers(state, prior).length)
+			throw new Error("Resolve outstanding assignments and decisions first.");
+		if (!prior.job) {
+			if (!evidence) throw new Error("Cite an artifact reference as evidence to complete unbound work.");
+			state.artifactFor(LEAD, evidence);
+			return this.save(prior, { status: "done", evidence });
+		}
+		if (evidence) throw new Error("Bound work completes with its job's verification evidence.");
+		const job = state.job(prior.job);
+		factory.assertJobOpen(job.id);
+		const unresolved = (r: Run) =>
+			r.job === job.id && (r.pending || (r.work === id && r.candidate && !r.rejection && !r.integrated));
+		const verified = () =>
+			factory.currentCheck(job.id) && !state.children(LEAD).some(unresolved) && state.job(job.id) === job;
+		if (!verified() || job.check?.tree !== (await workingTree(job.cwd)))
+			throw new Error("Resolve outstanding patches and verify the combined job first.");
+		// Recheck after Git yields. Another change may have landed while the tree was read.
+		if (!verified() || state.item(id) !== prior) throw new Error("Work changed during completion. Try again.");
+		factory.assertJobOpen(job.id);
+		return this.save(prior, { status: "done", evidence: job.check?.evidence });
+	}
+
+	/** Group a consequential question for the user. Linked runs and work wait until it is answered. */
+	raise(request: QuestionRequest, work: string[] = [], ids: string[] = []) {
+		const { state } = this;
+		const questions = [...new Set(ids)].map((run) => {
+			const q = openQuestion(state.child(LEAD, run));
+			if (!q?.id) throw new Error(`No open question from ${run}`);
+			if ([...state.decisions.values()].some((d) => !d.answer && d.questions.some((entry) => entry.id === q.id)))
+				throw new Error("Question already forwarded.");
+			return { run, id: q.id };
+		});
+		const affected = [...new Set([...work, ...ids.flatMap((id) => state.run(id).work ?? [])])];
+		for (const id of affected) {
+			const w = state.item(id);
+			if (w.status === "cancelled" || w.status === "done") throw new Error("Work is closed.");
+			if (w.job) this.factory.assertJobOpen(w.job, { allowFinished: true });
+		}
+		const decision: Decision = { ...request, id: newId("decision"), created: Date.now(), work: affected, questions };
+		state.saveDecision(decision);
+		return decision;
+	}
+
+	/** Record the user's answer as evidence, resume the waiting children and steer the other live owners. */
+	async answer(id: string, answer: string) {
+		const { factory, state } = this;
+		const decision = state.decision(id);
+		if (decision.dismissed || decision.answer || !answer.trim())
+			throw new Error("Choose an open decision and supply an answer.");
+		const evidence = state.publish({
+			owner: LEAD,
+			kind: "decision",
+			title: decision.question.slice(0, 120),
+			summary: answer,
+			content: JSON.stringify({ id, question: decision.question, answer }),
+		});
+		state.saveDecision({ ...decision, answer, evidence });
+		const recipients = decision.questions.filter((q) => openQuestion(state.run(q.run))?.id === q.id);
+		const resumed: string[] = [];
+		for (const q of recipients) {
+			try {
+				factory.answer(LEAD, q.run, q.id, answer, [evidence]);
+				resumed.push(q.run);
+			} catch {
+				// Reported as missed below.
+			}
+		}
+		const owners = state
+			.children(LEAD)
+			.filter(
+				(r) => !r.result && r.work && decision.work.includes(r.work) && !recipients.some((q) => q.run === r.id),
+			);
+		const steered = await Promise.allSettled(
+			owners.map((r) => factory.steer(LEAD, r.id, `User decision on "${decision.question}": ${answer}`, [evidence])),
+		);
+		return {
+			id,
+			answer,
+			work: decision.work,
+			resumed,
+			evidence,
+			missed: [
+				...decision.questions.filter((q) => !resumed.includes(q.run)).map((q) => q.run),
+				...owners.filter((_, i) => steered[i].status === "rejected").map((r) => r.id),
+			],
+		};
+	}
+
+	/** A commit closes its open work. Deferred work is released for a later job. */
+	finished(job: string, evidence: ArtifactRef) {
+		for (const item of jobWork(this.state, job)) {
+			if (item.status === "open") this.save(item, { status: "done", evidence });
+			else if (item.status === "deferred") this.save(item, { job: undefined });
+		}
+	}
+
+	/** Deferred work keeps its runs but admits no new ones until resumed. */
+	private transition(id: string, status: "open" | "deferred") {
+		const prior = this.open(id);
+		if (prior.job) this.factory.assertJobOpen(prior.job);
+		return this.save(prior, { status });
+	}
+
+	private open(id: string) {
+		const item = this.state.item(id);
+		if (item.status === "cancelled" || item.status === "done") throw new Error("Create a follow-up for closed work.");
+		return item;
+	}
+
+	private owners(id: string) {
+		return this.state.children(LEAD).filter((r) => r.work === id && !r.result);
+	}
+
+	private save(prior: WorkItem, changes: Partial<WorkItem>) {
+		const item: WorkItem = { ...prior, ...changes, updated: Date.now() };
+		this.state.saveWork(item);
+		return item;
+	}
+
+	/** Reject cycles and new links to cancelled work. Existing links remain visible as blockers. */
+	private dependencies(id: string, after: string[], previous: string[] = []) {
+		const { state } = this;
+		const unique = [...new Set(after)];
+		for (const key of unique)
+			if (!previous.includes(key) && state.item(key).status === "cancelled")
+				throw new Error(`Work ${key} was cancelled. Depend on its replacement.`);
+		const seen = new Set<string>();
+		const remaining = [...unique];
+		for (const key of remaining) {
+			if (key === id) throw new Error("Circular work dependency.");
+			if (seen.has(key)) continue;
+			seen.add(key);
+			remaining.push(...state.item(key).after);
+		}
+		return unique;
+	}
 }

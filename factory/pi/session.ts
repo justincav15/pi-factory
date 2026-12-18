@@ -27,27 +27,27 @@ export function startSession(
 	let renderQueued = false;
 
 	// SessionState calls this only for live writes. Replay cannot enqueue a report.
-	const state = new SessionState(directory, journal(ctx.sessionManager.getBranch()), (change) => {
+	const state = new SessionState(directory, journal(ctx.sessionManager.getBranch()), (change) =>
 		pi.appendEntry(
 			change.kind === "work" || change.kind === "decision" || change.kind === "operation"
 				? WORK_ENTRY
 				: FACTORY_ENTRY,
 			change,
-		);
-		notices?.changed(change);
-		if (live && change.kind === "operation" && change.value.status !== "running")
-			pi.events.emit("factory:operation", {
-				id: change.value.id,
-				job: change.value.job,
-				status: change.value.status,
-			});
+		),
+	);
+	const notices = live ? notifications(pi, state) : undefined;
+	if (notices) state.subscribe(notices.changed);
+	state.subscribe((change) => {
+		if (live && change.kind === "operation") {
+			const { id, job, status, ended } = change.value;
+			pi.events.emit("factory:operation", { id, job, status, ended: ended !== undefined });
+		}
 		if (change.kind === "job") {
 			if (change.value.commit) finishedJobs.add(change.value.id);
 			else finishedJobs.delete(change.value.id);
 		}
 		queueStatus();
 	});
-	const notices = live ? notifications(pi, state) : undefined;
 	let restored = Boolean(
 		state.jobs.size || state.runs.size || state.latest.size || state.work.size || state.decisions.size,
 	);
@@ -73,13 +73,7 @@ export function startSession(
 			runCommand(cwd, command, { signal, timeout: config.verifyTimeoutMinutes * 60_000 }),
 		onVerification: (result) => {
 			if (!live) return pi.events.emit("factory:verification", result);
-			const op = [...state.operations.values()].find((o) => o.job === result.job && o.status === "running");
-			pi.events.emit("factory:verification", {
-				...result,
-				live: true,
-				operation: op?.id,
-				entry: ctx.sessionManager.getLeafId(),
-			});
+			pi.events.emit("factory:verification", { ...result, live: true, entry: ctx.sessionManager.getLeafId() });
 		},
 	});
 

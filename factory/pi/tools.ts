@@ -6,7 +6,7 @@ import { assignmentSchema, LEAD, type QuestionRequest, questionSchema } from "..
 import type { Factory } from "../core/factory.ts";
 import { allowedJobActions } from "../core/permissions.ts";
 import { inspect, loadView, resultView } from "../core/views.ts";
-import { answerDecision, cancelTarget, manageWork, raiseDecision, workSchema } from "../core/work.ts";
+import { workSchema } from "../core/work.ts";
 import { delivery, toolOutput } from "./context.ts";
 import { jobTool } from "./job-tool.ts";
 import { prompt } from "./prompts.ts";
@@ -35,8 +35,8 @@ export function buildTools(getFactory: GetFactory, actor: string, profile: Agent
 					parameters: workSchema,
 					async execute(_id, params) {
 						const factory = getFactory();
-						if (!factory.host.live) throw new Error("The work queue is available in live mode.");
-						return toolOutput(await manageWork(factory, params));
+						if (!factory.tracksWork) throw new Error("The work queue is available in live mode.");
+						return toolOutput(await factory.work.apply(params));
 					},
 				}),
 			);
@@ -111,7 +111,7 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 					work: params.work as string | undefined,
 					jobId: params.jobId as string | undefined,
 				});
-				if ((factory.host.live && actor === LEAD) || !params.wait || started.some((item) => "error" in item))
+				if ((factory.detachedLead && actor === LEAD) || !params.wait || started.some((item) => "error" in item))
 					return delivery(started);
 				const ids = started.flatMap((item) => ("id" in item ? [item.id] : []));
 				const results = await factory.collect(actor, { ids, signal });
@@ -133,7 +133,7 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 				const factory = getFactory();
 				return delivery(
 					resultView(
-						await factory.collect(actor, { ...params, signal, poll: factory.host.live && actor === LEAD }),
+						await factory.collect(actor, { ...params, signal, poll: factory.detachedLead && actor === LEAD }),
 					),
 				);
 			},
@@ -153,7 +153,7 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 			async execute(_id, params) {
 				const factory = getFactory();
 				if (actor === LEAD && factory.state.decisions.has(params.id))
-					return toolOutput(await answerDecision(factory, params.id, params.text));
+					return toolOutput(await factory.work.answer(params.id, params.text));
 				const outcome = await factory.message(actor, params.id, params.text, params.inputs, params.questionId);
 				return toolOutput(outcome === "answered" ? "Answered. The child continues." : "Steering queued.");
 			},
@@ -167,7 +167,7 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 			executionMode: "sequential",
 			async execute(_id, params) {
 				const factory = getFactory();
-				await cancelTarget(factory, actor, params.id);
+				await factory.cancelTarget(actor, params.id);
 				return toolOutput(
 					factory.state.operations.has(params.id)
 						? "Cancellation requested. Inspect the operation for the outcome."
@@ -197,11 +197,10 @@ function askTool(getFactory: GetFactory, actor: string) {
 		executionMode: "sequential",
 		async execute(_id, params, signal, _update, ctx) {
 			const factory = getFactory();
-			if (actor === LEAD && factory.host.live) {
+			if (actor === LEAD && factory.tracksWork) {
 				const { question, options, recommendation } = params;
 				return toolOutput(
-					raiseDecision(
-						factory,
+					factory.work.raise(
 						{ question, options, recommendation },
 						"work" in params ? (params.work as string[]) : [],
 						"ids" in params ? (params.ids as string[]) : [],

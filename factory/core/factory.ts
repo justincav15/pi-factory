@@ -23,7 +23,7 @@ import { allowedJobActions, type JobAction } from "./permissions.ts";
 import { ChildSlots } from "./scheduling.ts";
 import type { SessionState } from "./state.ts";
 import { brief, type RunSummary, summarizeRun } from "./views.ts";
-import { workVersion } from "./work.ts";
+import { WorkCoordinator, workVersion } from "./work.ts";
 
 export interface RunControl {
 	signal: AbortSignal;
@@ -47,8 +47,11 @@ export interface FactoryHost {
 	onJournalError?: (error: unknown) => void;
 	execute: (factory: Factory, run: Run, control: RunControl) => Promise<AgentResult>;
 	verify: (cwd: string, command: string, signal?: AbortSignal) => Promise<CommandResult>;
-	/** Only a new lead check can emit evidence. Saving or replaying a finished job cannot. */
-	onVerification?: (result: { job: string; command: string; passed: boolean }) => void;
+	/**
+	 * Only a new lead check can emit evidence. Saving or replaying a finished job cannot.
+	 * A background check names its operation so the host can attribute it to the chat that queued it.
+	 */
+	onVerification?: (result: { job: string; command: string; passed: boolean; operation?: string }) => void;
 }
 
 const unanswered = "No answer from your parent. Decide within your contract and report the assumption.";
@@ -77,6 +80,7 @@ export class Factory {
 	private readonly cwd: string;
 	readonly slots: ChildSlots;
 	readonly operations: JobOperations;
+	readonly work: WorkCoordinator;
 	readonly config: FactoryConfig;
 	private readonly checks: Record<string, string>;
 	readonly sharedPatterns: string[];
@@ -92,12 +96,41 @@ export class Factory {
 		this.state = state;
 		this.config = config;
 		this.operations = new JobOperations(state, host.onJournalError);
+		this.work = new WorkCoordinator(this);
+		// A detached lead keeps dispatching, so bound the tree by default.
 		this.slots = new ChildSlots(state, config.maxConcurrentChildren ?? (host.live ? 4 : undefined));
 		this.checks = config.requiredChecks ?? {};
 		this.profiles = config.profiles;
 		this.sharedPatterns = config.shared;
 		this.cwd = cwd;
 		this.host = host;
+	}
+
+	// A live host keeps the lead conversational. These name the policies that follow, so each stays greppable.
+
+	/** The root returns after dispatch and learns of results through notifications. Children still block. */
+	get detachedLead() {
+		return Boolean(this.host.live);
+	}
+
+	/** Work items, user decisions and background job operations exist only for a detached lead. */
+	get tracksWork() {
+		return this.detachedLead;
+	}
+
+	/** An edit takes its base when admitted, so queued work starts from the latest accepted tree. */
+	get baseAtAdmission() {
+		return this.detachedLead;
+	}
+
+	/** Every candidate needs an explicit accept or reject before its parent can finish. */
+	get requiresDisposition() {
+		return this.detachedLead;
+	}
+
+	/** An ignored child question moves to the next parent instead of receiving an assumed answer. */
+	get escalatesQuestions() {
+		return this.detachedLead;
 	}
 
 	get runningCount() {
@@ -135,6 +168,16 @@ export class Factory {
 		const task = this.tasks.get(actor);
 		if (!task || task.controller.signal.aborted) throw new Error("Assignment stopped.");
 		return task;
+	}
+
+	/**
+	 * Reject changes to a job while the session is stopping or its commit is in progress.
+	 * A finished job accepts no new work unless it is explicitly reopened. Read-only uses may allow it.
+	 */
+	assertJobOpen(jobId: string, { allowFinished = false } = {}) {
+		this.operations.assertMutable(jobId);
+		if (!allowFinished && this.state.job(jobId).commit)
+			throw new Error("Job finished. Explicitly reopen its branch or create another job.");
 	}
 
 	requireCapability(actor: string, capability: Capability) {
@@ -236,7 +279,7 @@ export class Factory {
 		};
 		await Promise.all(Array.from({ length: Math.min(4, assignments.length) }, launch));
 		if (signal?.aborted) {
-			if (parent !== LEAD || !this.host.live)
+			if (parent !== LEAD || !this.detachedLead)
 				await Promise.all(results.map((r) => ("id" in r ? this.cancel(parent, r.id) : undefined)));
 			signal.throwIfAborted();
 		}
@@ -253,10 +296,8 @@ export class Factory {
 			signal?.throwIfAborted();
 			// The parent may have stopped while the worktree was being created.
 			this.activeProfile(parent);
-			if (run.job && parent === LEAD) {
-				this.operations.assertMutable(run.job);
-				if (run.assignment.workspace === "edit" && this.state.job(run.job).commit) throw new Error("Job finished.");
-			}
+			if (run.job && parent === LEAD)
+				this.assertJobOpen(run.job, { allowFinished: run.assignment.workspace !== "edit" });
 			if (run.work) {
 				const item = this.state.item(run.work);
 				if (
@@ -419,7 +460,7 @@ export class Factory {
 			}
 			this.shown.set(actor, new Set(keys));
 			if (!repeated) return results;
-			if (this.host.live) {
+			if (this.escalatesQuestions) {
 				if (actor === LEAD) return results;
 				// Preserve a descendant's live session when its parent tries to finish without resolving a question.
 				const child = results[0].id;
@@ -429,11 +470,14 @@ export class Factory {
 					{ question: question.question, options: question.options, recommendation: question.recommendation },
 					signal,
 				);
-				if (openQuestion(this.state.run(child))?.id === question.id)
-					await this.message(actor, child, answer, [], question.id);
+				if (question.id && openQuestion(this.state.run(child))?.id === question.id)
+					this.answer(actor, child, question.id, answer);
 				continue;
 			}
-			for (const result of results) await this.message(actor, result.id, unanswered);
+			for (const result of results) {
+				const open = openQuestion(this.state.run(result.id));
+				if (open?.id) this.answer(actor, result.id, open.id, unanswered);
+			}
 		}
 	}
 
@@ -474,54 +518,81 @@ export class Factory {
 		}
 	}
 
-	/** Answer a direct child's open question, or steer any running descendant. */
-	async message(
-		actor: string,
-		id: string,
-		text: string,
-		inputs: string[] = [],
-		reply?: string,
-	): Promise<"answered" | "steered"> {
+	/**
+	 * Route a parent's message. An explicit questionId answers. Without one, a foreground parent answers its waiting
+	 * direct child, while a detached lead and every live descendant steer, so unrelated text never answers a question.
+	 */
+	async message(actor: string, id: string, text: string, inputs: string[] = [], questionId?: string) {
 		const run = this.state.child(actor, id, "descendant");
-		const task = this.tasks.get(id);
-		if (!task || task.finishing || run.result || task.controller.signal.aborted)
-			throw new Error("Assignment is no longer running.");
-		if (reply && reply !== "steer" && (run.parent !== actor || !task.answer || openQuestion(run)?.id !== reply))
-			throw new Error("That question is no longer pending for this parent.");
-		if (
-			reply &&
-			reply !== "steer" &&
-			[...this.state.decisions.values()].some((d) => !d.answer && d.questions.some((q) => q.id === reply))
-		)
-			throw new Error("Reply to the pending user decision instead.");
-		if (inputs.length) {
-			this.state.child(actor, id);
-			for (const key of inputs) {
-				const artifact = this.state.artifactFor(actor, key);
-				if (artifact.job !== undefined && artifact.job !== run.job)
-					throw new Error("Grant inputs from this job only.");
-				this.state.readArtifact(key);
-			}
-			this.state.updateRun(id, { grants: [...(run.grants ?? []), { inputs: [...new Set(inputs)], message: text }] });
-			if (!reply || reply === "steer" || inputs.some((key) => this.state.artifact(key).kind !== "decision"))
-				text += `\nUpdated inputs available via inspect: ${inputs.join(", ")}`;
+		const waiting = run.parent === actor && this.tasks.get(id)?.answer ? openQuestion(run)?.id : undefined;
+		const target = questionId ?? (this.escalatesQuestions ? undefined : waiting);
+		if (target) {
+			this.answer(actor, id, target, text, inputs);
+			return "answered" as const;
 		}
-		if (task.answer && run.parent === actor && reply !== "steer" && (reply || !this.host.live)) {
-			const questions = run.questions.map((question, i) =>
-				i === run.questions.length - 1 ? { ...question, answer: text } : question,
-			);
-			this.state.updateRun(id, { questions });
-			task.answer(text);
-			// A resumed child may wait in the slot queue. Further messages are steering, not another answer.
-			task.answer = undefined;
-			return "answered";
+		await this.steer(actor, id, text, inputs);
+		return "steered" as const;
+	}
+
+	/** Answer a direct child's open question. The child continues with its live session. */
+	answer(actor: string, id: string, questionId: string, text: string, inputs: string[] = []) {
+		const { run, task } = this.reachable(actor, id, "direct");
+		if (!task.answer || openQuestion(run)?.id !== questionId)
+			throw new Error("That question is no longer pending for this parent.");
+		if ([...this.state.decisions.values()].some((d) => !d.answer && d.questions.some((q) => q.id === questionId)))
+			throw new Error("Reply to the pending user decision instead.");
+		// A decision artifact is the answer itself. Point to any other grant explicitly.
+		if (inputs.length) this.grant(actor, run, inputs, text);
+		if (inputs.some((key) => this.state.artifact(key).kind !== "decision"))
+			text += `\nUpdated inputs available via inspect: ${inputs.join(", ")}`;
+		const questions = run.questions.map((question, i) =>
+			i === run.questions.length - 1 ? { ...question, answer: text } : question,
+		);
+		this.state.updateRun(id, { questions });
+		task.answer(text);
+		// A resumed child may wait in the slot queue. Further messages are steering, not another answer.
+		task.answer = undefined;
+	}
+
+	/** Steer any running descendant. A waiting child keeps its question open. */
+	async steer(actor: string, id: string, text: string, inputs: string[] = []) {
+		const { run, task } = this.reachable(actor, id, "descendant");
+		if (inputs.length) {
+			this.grant(actor, run, inputs, text);
+			text += `\nUpdated inputs available via inspect: ${inputs.join(", ")}`;
 		}
 		await task.control.steer(text);
 		if (this.waiters.has(id)) {
 			task.steered = true;
 			this.wake(id);
 		}
-		return "steered";
+	}
+
+	private reachable(actor: string, id: string, relation: "direct" | "descendant") {
+		const run = this.state.child(actor, id, relation);
+		const task = this.tasks.get(id);
+		if (!task || task.finishing || run.result || task.controller.signal.aborted)
+			throw new Error("Assignment is no longer running.");
+		return { run, task };
+	}
+
+	/** Pin newer revisions for a direct child. Only evidence from its own job, or no job, may be granted. */
+	private grant(actor: string, run: Run, inputs: string[], message: string) {
+		this.state.child(actor, run.id);
+		for (const key of inputs) {
+			const artifact = this.state.artifactFor(actor, key);
+			if (artifact.job !== undefined && artifact.job !== run.job)
+				throw new Error("Grant inputs from this job only.");
+			this.state.readArtifact(key);
+		}
+		this.state.updateRun(run.id, { grants: [...(run.grants ?? []), { inputs: [...new Set(inputs)], message }] });
+	}
+
+	/** The lead can stop a background operation, a work item with its runs, or any assignment subtree. */
+	async cancelTarget(actor: string, id: string) {
+		if (actor === LEAD && this.state.operations.has(id)) this.operations.cancel(id);
+		else if (actor === LEAD && this.state.work.has(id)) await this.work.cancel(id);
+		else await this.cancel(actor, id);
 	}
 
 	async cancel(actor: string, id: string) {

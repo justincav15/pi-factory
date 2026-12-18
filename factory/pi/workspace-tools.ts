@@ -60,7 +60,7 @@ export function workspaceTools(getFactory: () => Factory, actor: string, profile
 			defineTool({
 				...tool,
 				async execute(callId, params, signal, update, ctx) {
-					if (actor === LEAD && mode === "write" && getFactory().host.live)
+					if (actor === LEAD && mode === "write" && getFactory().detachedLead)
 						throw new Error("Delegate edits and shell commands to an assignment.");
 					const cwd = await getFactory().workspaceFor(actor, mode);
 					return tool.execute(callId, params, signal, update, { ...ctx, cwd });

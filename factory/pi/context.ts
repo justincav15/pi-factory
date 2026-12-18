@@ -16,7 +16,7 @@ function delegationGuidance(profiles: Profiles, sources: string[] = []) {
 		.join(", ");
 	const delegation = prompt("shared", "delegation", { profiles: available });
 	return sources.length
-		? `${delegation} Read-only scouts can research public queries via ${sources.join(", ")}. Keep project data private.`
+		? `${delegation} Read-only assignments with research (scout by default) can query ${sources.join(", ")} with public terms. Keep project data private.`
 		: delegation;
 }
 

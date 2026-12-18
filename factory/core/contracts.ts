@@ -59,7 +59,8 @@ export type WorkItem = Readonly<{
 	status: "open" | "deferred" | "done" | "cancelled";
 	created: number;
 	updated: number;
-	evidence?: string;
+	/** The job's verification on commit, or a cited artifact for unbound work. */
+	evidence?: ArtifactRef;
 }>;
 
 export type Decision = Readonly<
@@ -78,6 +79,10 @@ export type Operation = Readonly<{
 	id: string;
 	job: string;
 	action: string;
+	/** What the action targets, such as assignment IDs or a command. */
+	params?: Readonly<Record<string, string | readonly string[]>>;
+	/** The requesting tool call waited for the outcome, so nobody needs to be notified. */
+	awaited?: boolean;
 	status: "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 	summary?: string;
 	started: number;
