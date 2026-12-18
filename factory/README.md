@@ -1,6 +1,6 @@
 # Pi Factory
 
-Run `pi-factory` in a trusted project. Give the lead an outcome in ordinary language. The lead handles small fixes directly. For larger jobs it plans the interfaces, hands independent changes to workers and verifies the combined result. A domain lead can own a complex part of the design. Independent review is optional. Factory runs in the foreground Pi process. A separate memory extension can refine saved knowledge in scheduled batches.
+Run `pi-factory` in a trusted project. Send new requests to the lead while agents are working. The lead can amend an assignment, start independent work, defer a request, or queue it behind a dependency. Related changes can share a verified local task branch. The lead stays in one Pi process and delegates even small edits in live mode.
 
 The [harness map](../HARNESS.md) connects both extensions and their storage. The [Factory maintainer guide](ARCHITECTURE.md) maps each responsibility to its source and tests, follows one patch from assignment to commit, and explains recovery.
 
@@ -25,7 +25,17 @@ For implementation, try a task with a specific acceptance criterion.
 
 > Fix pagination for empty pages that still have a cursor. Keep the public interface stable. Plan the change and decide whether a second opinion would help. Delegate independent work where useful. Run regression tests, then report the task branch, commit, and evidence.
 
-The lead might inspect the API, publish a short plan, and ask a reviewer about termination conditions. It could then pass the exact plan revision to a worker editing the client and another writing the regression tests. Each gets a separate worktree. The lead accepts their patches, runs the combined checks, and commits on a local task branch. A small fix can take the direct route through the same verification and commit steps.
+The lead might inspect the API, publish a short plan, and ask a reviewer about termination conditions. It could then pass the exact plan revision to a worker editing the client and another writing the regression tests. Each gets a separate worktree. The lead accepts their patches, runs the combined checks, and commits on a local task branch. A small fix can go straight to one worker.
+
+### Keep working in the same chat
+
+While that change is running, you might send another message.
+
+> Also cover an empty last page in the same fix. Start the unrelated docs typo now. Queue the CLI update until the client contract is settled. Ask me if the public return type needs to change.
+
+The lead can grant the test owner a revised request, use a separate job for docs and give the CLI item a dependency. It decides how much planning each needs. Say “plan only” to stop at the design. Otherwise the lead can proceed once consequential decisions are settled. The closest owner handles reversible implementation details. The lead groups questions that require your judgment and presents recommendations in chat. Answer normally or use `/answer <decision-id> <text>` to target one explicitly. A correction sent with `/message` steers work without answering a pending live question.
+
+**Live mode is the TUI and RPC default.** One selected Pi session branch owns the queue. Keep that Pi process open. Other chats have independent state and cannot steer this tree. Closing Pi stops its runs. On resume, inspect interrupted work and explicitly reassign it. Previously queued commands never run just because you reopened a chat. Use `pi-factory --factory-foreground` for the original blocking interaction and direct lead edits. Print and JSON mode always drain assignments before settling.
 
 ### Memory for this chat
 
@@ -46,20 +56,25 @@ pi-factory --resume
 
 Pi's JSON mode emits native events. Filter `entry_appended` events for custom entries named `factory.v1` and usage entries with kind `subagent`. The usage note is the assignment ID. Each child inference and automatic child compaction is accounted for once at the root. Cost figures use Pi's provider or catalog data. A provider can report zero or incomplete cost.
 
-The lead may work while children run. Before the run settles, outstanding results return to their parent. One-shot mode waits for this process. Escape interrupts the active operation. Use `/cancel` to address an individual assignment.
+In live mode, Escape or RPC abort interrupts the lead turn. Dispatched work remains active. `/cancel` targets a work ID, operation or run. It leaves accepted changes in place. A commit already in progress must finish.
+
+RPC clients can send a new `prompt` after the lead settles. During a streaming reply set `streamingBehavior` to `steer` or `followUp` as appropriate. A live `agent_settled` marks a chat turn. Track outstanding work through `entry_appended` for `factory.work.v1` (work, decisions and operations) and `factory.v1` (jobs, runs and artifacts). Rebuild from the selected branch on reconnect. Use `get_entries` and follow parent IDs from the current leaf. Commands such as `/work` are ordinary RPC prompts. Child questions, results and completed operations can start a new lead turn.
 
 | Interactive command | What it shows or does |
 | --- | --- |
 | `/factory` | Profile defaults, configuration path, and session storage |
 | `/memory` | Chat and project memory settings, queued work and dream status when the package is loaded |
+| `/work` | Open requests, owners, priorities, blockers and operations |
+| `/decisions` | Pending questions, choices, recommendations and affected work |
+| `/answer <decision-id> <text>` | Record an answer and resume linked agents |
 | `/jobs` | Selected job, branches, commits, and worktree paths |
 | `/agents` | Parent and child relationships, status, and delegated cost |
 | `/report` | Active job report, or the session report if no job is selected |
 | `/report <job-id>` or `/report session` | A specific job or the entire selected Pi branch. Append a page number for large agent trees |
 | `/artifacts` | Latest artifact revisions and stale dependencies |
 | `/inspect <id>` | A job, an assignment, or an exact artifact such as `a-…@2` |
-| `/message <id> <text>` | Answer a waiting direct child, or send a correction to any running descendant |
-| `/cancel <id>` | Stop an assignment and its descendants |
+| `/message <id> <text>` | Steer a descendant. In foreground mode this also answers a waiting direct child |
+| `/cancel <id>` | Cancel a work item, operation or assignment subtree |
 | `/prune [--yes]` | List, confirm and remove worktrees of committed jobs and settled assignments |
 | `/compact` | Use Pi compaction and restore a concise job summary |
 
@@ -68,10 +83,12 @@ The lead may work while children run. Before the run settles, outstanding result
 When the lead finishes a job, Pi shows a report after the final reply. In print mode it goes to stderr so scripts can use stdout for the answer. JSON and RPC consumers can read the `factory.report.v1` custom entry. The report stays outside the model conversation and takes no extra model call. Run `/report` at any time, including after resuming a session.
 
 - **Elapsed time** runs from job creation to its latest finish, or to now for an open job. It includes idle time. Each agent has its own duration. Parallel durations can overlap.
-- **Tokens and cost** include the lead and each descendant once. Peak lead context is the largest recorded lead response usage, including its input, cache and output. The delegated share is the fraction of all tokens used by children. Lead inference time uses available response timings. Provider pricing can be missing, so zero reported cost does not establish that a run was free.
+- **Session tokens and cost** include the lead and each descendant once, including failed attempts. Live job reports include the assigned runs and earlier planning tied to their work IDs. Shared lead usage stays in the session total. Peak lead context is the largest recorded lead response usage, including its input, cache and output. The delegated share is the fraction of all tokens used by children. Lead inference time uses available response timings. Provider pricing can be missing, so zero reported cost does not establish that a run was free.
 - **Delegation** shows usage by profile, peak active children across all levels, and the number of lead replies after its first dispatch. Dispatch time sums each batch’s time to its last successful launch. Queue time adds up the waits for execution slots across children. Both can overlap other work.
 - **Patches** count decisions at every level. A worker patch accepted by a domain lead and the combined patch accepted by the root count separately. An unreviewed patch has no recorded decision. A pending patch has an unfinished integration. Only explicit replacement assignments count as reassignments.
 - **Verification** refers to the job's combined tree. The failed check count also includes child checks and earlier failed attempts. A new edit can make a passing check stale. Use `/inspect` with the evidence ID for the command and output, or a run ID to see the assignment, checks and any rejection reason.
+
+- **Verified outcomes** count completed work items with evidence on committed, verified jobs. A legacy job counts once. Session cost per outcome divides total reported spend by that count, including unfinished work. Throughput uses elapsed wall time, including idle time. Read-only cost includes research and review. It can overlap unsuccessful run cost. Cache reads, writes and compactions come from Pi usage and session entries.
 
 Use `/report session` to include read-only investigations and planning before a job exists. Use `/jobs` to find an earlier job ID. For example, `/report job-123 2` shows the second page of that job's agent tree with the same totals.
 
@@ -118,15 +135,17 @@ Custom profiles inherit from a built-in profile. They can change `model`, `think
 
 The [permission rules](core/permissions.ts) combine the profile, workspace and actor. The `lead` profile is reserved for the root. Only the root can create, select, reopen, initialize or finish a job.
 
-Both additional settings in the example are optional.
+The following settings are optional.
 
-- `maxConcurrentChildren` limits active children across this session’s entire tree. The default is unlimited. Waiting on a question or other children releases the slot, so a domain lead can supervise workers even at a limit of one. Worktree preparation runs in groups of up to four concurrent operations per dispatch. The execution limit does not cap disk usage or total spend.
+- `maxConcurrentChildren` limits active children across this session’s entire tree. The live default is four. Foreground runs default to unlimited. Waiting on a question or other children releases the slot, so a domain lead can supervise workers even at a limit of one. Queued live edits acquire a slot before creating a private worktree. Eligible work uses priority, a boost for dependencies and waiting time. Priority changes never preempt running children. The execution limit does not cap disk usage or total spend.
 - `verifyTimeoutMinutes` stops a `verify` command that runs longer, together with every process it started, and records it as a failed check. Processes a check leaves running in the background are also stopped when it ends. The default is 30 minutes. A request that cannot start a command, such as one with no command and no required check, keeps the previous result.
 - `requiredChecks` maps the absolute path of the original checkout root to an exact command. A configured job can run `{"action":"verify"}` to use it. Other checks can still run. Only a successful required command on the current combined tree permits `finish`. With no mapping, the lead chooses the command. Configuration comes from the agent directory. Restart after edits.
 
+- `researchSources` maps names to user-approved HTTPS search endpoints, for example `{"docs":"https://docs.example.org/search?q={query}"}`. With no sources the tool is absent. Only a trusted read-only `scout` can use it. Each call sends the chosen query to the configured service, so enable only sources you trust with those terms. Use public queries and credential-free URLs. Requests use GET, omit credentials, reject redirects, time out after 15 seconds and retain up to 64 KiB of text or JSON. The artifact records the URL, retrieval time and truncation. Treat external material as untrusted and inspect the original citations.
+
 | Default profile | Workspace | Job actions | Can delegate |
 | --- | --- | --- | --- |
-| Lead | Selected task branch for edits | All actions | Yes |
+| Lead | Read and coordinate live, direct edits in foreground | All actions | Yes |
 | Domain lead | Private editable worktree | Publish, snapshot, accept, reject, verify | Yes |
 | Worker | Private editable worktree | Publish, snapshot, verify | No |
 | Scout | Read-only | Publish | No |
@@ -134,25 +153,45 @@ Both additional settings in the example are optional.
 
 The model sees only the job actions and fields that apply to its role. A default worker can edit scoped files and run checks. Its parent decides whether to accept or reject the patch.
 
-Seven tools provide the model interface.
+Tools follow the active role and mode.
 
 | Tool | Purpose |
 | --- | --- |
+| `work` | Live lead can create, update, defer, resume, cancel or complete an outcome |
+| `research` | Trusted scouts can query a configured source and save cited evidence |
 | `job` | Create, select, reopen, initialize, publish, snapshot, accept (a batch), reject, verify, or finish within the caller's capabilities |
-| `delegate` | Launch parallel assignments with shared or individual inputs. Set `wait` to collect in the same call |
-| `inspect` | Show load and inventory, filter by `active`, `patches`, `attention` or `stale`, or page through an ID, trace or prior tool result |
-| `await_results` | Collect selected children, the next result, or all uncollected children. Returns early when a child asks a question |
-| `ask` | Ask the parent for a decision and wait for the answer. The root asks you |
+| `delegate` | Launch parallel assignments with shared or individual inputs. The live lead always gets IDs immediately |
+| `inspect` | Show load and inventory, filter by `work`, `impact`, `active`, `patches`, `attention` or `stale`, or page through an ID, trace or prior tool result |
+| `await_results` | Poll at the live lead. Other parents can wait for selected children, any result or all results. Returns early when a child asks a question |
+| `ask` | A child waits for its parent. A live root records a question for you and keeps working |
 | `message` | Answer a waiting direct child, grant it revised inputs or steer a running descendant |
-| `cancel` | Cancel a subtree |
+| `cancel` | Cancel a subtree, work item or operation |
 
 ### What reaches each model
 
 Each built-in role is a markdown file in [roles/](roles/): model, thinking, tools and capabilities in the frontmatter, instructions in the body. [lead.md](roles/lead.md) also holds the root's own prompt sections. [prompts/](prompts/) holds the text every child receives, guidance shared by leads and children, and the follow-up messages sent when a model must answer children or submit a result. [context.ts](pi/context.ts) decides which sections apply. The root receives Factory’s Pi prompt section alongside its normal Pi instructions. Each child starts a separate Pi session with its role, assignment, original job requirements, selected artifacts and the trusted `AGENTS.md` at its workspace root when present. The parent conversation, `APPEND_SYSTEM.md`, user extensions and skills stay out of child sessions. Matching memory is added only to outgoing requests.
 
-All artifact previews share 4,500 characters per assignment. The full text stays available by exact ID through `inspect`. Large older tool outputs become pointers after three lead turns or eight child turns. Pi keeps the full results in the original session.
+All artifact previews share 4,500 characters per assignment. The full text stays available by exact ID through `inspect`. Routine text output from read, grep, find, ls and bash above 8,000 characters gets the same head and tail preview from its first request onward. `inspect` with the original `toolCallId` retrieves the saved output. Errors, images, explicit inspections and handoffs stay intact. This keeps old previews stable as the chat grows. Actual prefix reuse depends on the provider.
+
+Pi controls automatic compaction. Trusted children inherit the launch project's merged Pi compaction settings at session start, including `compaction.modelOverrides` in `settings.json`. The threshold is the model context window minus `reserveTokens`. For a 400,000-token model, a reserve of 50,000 targets 350,000. A 272,000-token model with the default 16,384 reserve compacts around 255,616. Choose overrides per exact provider/model and preserve enough output headroom. The default recent tail is 20,000 tokens. Factory restores work and decision pointers after compaction, and a child gets its current assignment and outstanding child IDs.
 
 ### Planning and dispatch
+
+A request can exist before it needs a branch. The following are example tool calls. The lead can skip or combine steps according to the task.
+
+| Situation | Tool call |
+| --- | --- |
+| Record a request | `work {"action":"create","request":"Support cursor pagination","priority":"normal"}` |
+| Find existing owners | `inspect {"filter":"impact","paths":["src/client"]}` |
+| Delegate design without writes | `delegate {"work":"work-a","assignments":[{"profile":"domainLead","workspace":"read","objective":"Resolve the cursor contract and publish a kickoff"}]}` |
+| Bind that request after planning | `job {"action":"create","work":"work-a","objective":"Pagination"}` |
+| Start fresh with a reviewed revision | `delegate {"work":"work-a","inputs":["a-plan@2"],"assignments":[{"profile":"domainLead","objective":"Implement and verify the contract"}]}` |
+| Revise a live request | `work {"action":"update","id":"work-a","request":"Cover empty last pages","priority":"urgent"}` |
+| Add dependent work to the same branch | `work {"action":"create","jobId":"job-a","request":"Update the CLI","after":["work-a"]}` |
+| Group one consequential choice | `ask {"question":"May the return type change?","ids":["run-a","run-b"],"recommendation":"Preserve compatibility"}` |
+
+Use the returned IDs. `after` controls admission and never merges branches. It can be replaced with `[]`. A cancelled prerequisite stays unsatisfied until the lead changes the dependency. `defer` pauses admission, including reacquisition after a wait. A running agent can still reach its next wait or finish. Use `work complete` with evidence for read-only outcomes. On a shared branch the lead can mark a prerequisite complete after verifying its contribution. A final `job finish` checks the combined tree and closes remaining reconciled work.
+
 
 For substantial work, write the decisions once. Publish a plan with the interface, reasons, examples, failure cases, unknowns and checks that matter to downstream workers. Use a domain lead where an area needs its own design judgment. Group a long list of requests by file ownership and account for every item. For example, twenty UI fixes touching four components might need four workers. Tightly coupled changes can stay with one owner.
 
@@ -181,7 +220,7 @@ For the pagination example, suppose `job publish` returned `a-123@1`. The follow
 
 Only `profile` and `objective` are required per assignment. Use `scope` for allowed file or directory paths, `references` for examples and individual `inputs` for additional evidence. Editable children receive independent worktrees from one parent snapshot. A read-only reviewer has no shell. For isolated tests, give the reviewer `workspace: "snapshot"` and one exact patch reference from a worker or `job snapshot`.
 
-The default reply lists each launch ID or error in request order. With `wait: true` a successful launch returns collected `results` and `outstanding` IDs, waking early on a question. A launch error returns the launch list immediately. Successful siblings keep running. Use `await_results` to continue after a question or collect detached work. Large digests retain questions, problems and patch IDs. Inspect individual runs for exact evidence.
+The default reply lists each launch ID or error in request order. For a child or foreground lead, with `wait: true` a successful launch returns collected `results` and `outstanding` IDs, waking early on a question. A launch error returns the launch list immediately. Successful siblings keep running. Use `await_results` to continue after a question or collect detached work. Large digests retain questions, problems and patch IDs. Inspect individual runs for exact evidence.
 
 ### Revisiting a decision
 
@@ -189,11 +228,13 @@ Workers choose local details and report consequential choices. When a design fai
 
 To change a shared plan, the author publishes a new revision with `previous: "a-123@1"`. The parent sends each affected live direct child a `message` such as `{"id":"run-123","text":"Follow the cursor. The fixture reproduces the missing records.","inputs":["a-123@2"]}`. Original revisions remain readable. Other workers and earlier reviews keep their pins and show stale dependencies. Use `inspect` with `filter: "stale"` to decide which work to revisit. Changing write scope requires a new assignment. A grant never changes a profile or widens permissions.
 
-A child waits in its existing session. An issue beyond the parent’s authority goes up through `ask`. Only the root asks the user about changed requirements or irreversible choices. Without a dialog the root stays within the original request and reports assumptions. A parent that twice tries to finish while ignoring a question sends a fallback answer.
+A child waits in its existing session. An issue beyond the parent’s authority goes up through `ask`. Only the root asks the user about changed requirements or irreversible choices. In live mode a parent answers its direct child using `message` with the matching `questionId`. When escalation reaches the user, the lead records the answer using `message` with the decision ID as `id`. A repeated unresolved question moves up a level. In foreground mode an unanswered question retains the original within-scope fallback.
 
 ### Integration and verification
 
 Children end with `submit_result`. Missing submissions and out-of-scope edits go back to the same child for up to two repairs. Pi handles transient provider retries. Failed work remains inspectable in its private directory.
+
+For concurrent jobs pass the explicit `jobId`. Live lead calls for acceptance, rejection, verification, snapshots, reopening and finishing return operation IDs. They execute in order per job and can overlap on different jobs. Inspect an operation ID for its result. A failed operation stops already queued successors on that job. After checking the failure, submit a new action.
 
 After reviewing candidates, call `job` with `{"action":"accept","ids":["run-123","run-456"],"command":"npm test"}`. Acceptance stops at the first conflict. Earlier patches stay applied and the remaining IDs are returned. The command runs once after the whole batch succeeds. A failed check leaves the edits available for repair. Omit `command` for acceptance alone. Finishing always requires a separate `job finish`.
 

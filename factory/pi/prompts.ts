@@ -2,7 +2,7 @@
 import { fill, readMarkdown } from "../core/markdown.ts";
 
 const required = {
-	lead: { path: "../roles/lead.md", keys: ["intro", "requirements", "create", "finish"] },
+	lead: { path: "../roles/lead.md", keys: ["intro", "live", "requirements", "create", "finish"] },
 	child: { path: "../prompts/child.md", keys: ["intro", "scope", "conduct", "finish"] },
 	shared: { path: "../prompts/shared.md", keys: ["evidence", "workspace", "delegation"] },
 	followups: {

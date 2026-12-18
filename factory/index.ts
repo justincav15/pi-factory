@@ -14,6 +14,10 @@ import { buildTools } from "./pi/tools.ts";
 const ESCAPE = /^\x1b(?:\[27(?:;1(?::\d)?)?u)?$/;
 
 export default function factoryExtension(pi: ExtensionAPI) {
+	pi.registerFlag("factory-foreground", {
+		type: "boolean",
+		description: "Drain all work before the lead settles (legacy TUI and RPC).",
+	});
 	const agentDir = resolve(getAgentDir());
 	const config = loadConfig(agentDir);
 	const { profiles } = config;
@@ -32,6 +36,11 @@ export default function factoryExtension(pi: ExtensionAPI) {
 	pi.on("session_shutdown", async () => {
 		await session?.close();
 	});
+	pi.on("agent_start", () => session.notices?.started());
+	pi.on("message_end", (event) => {
+		if (event.message.role === "custom" && event.message.customType === "factory.results")
+			session.notices?.delivered(event.message.details);
+	});
 	pi.on("session_before_tree", (_event, ctx) => {
 		if (!session.factory.runningCount) return;
 		if (ctx.hasUI)
@@ -46,12 +55,16 @@ export default function factoryExtension(pi: ExtensionAPI) {
 		session = startSession(pi, ctx, agentDir, config, registered);
 	});
 
-	pi.on("before_agent_start", (event) => {
-		event.systemPromptOptions.sections.factory = leadPrompt(profiles);
+	pi.on("before_agent_start", (event, ctx) => {
+		event.systemPromptOptions.sections.factory = leadPrompt(
+			profiles,
+			session.live,
+			ctx.isProjectTrusted() ? Object.keys(config.researchSources ?? {}) : [],
+		);
 		return { message: session.takeRestoredState() };
 	});
-	// The lead is the most expensive context. Keep only its last few turns of large output in full.
-	pi.on("context", (event) => ({ messages: projectMessages(event.messages, 3) }));
+	// Keep the projected prefix stable as new messages arrive.
+	pi.on("context", (event) => ({ messages: projectMessages(event.messages) }));
 	pi.on("session_compact", () => {
 		pi.sendMessage({
 			customType: "factory.state",
@@ -61,6 +74,7 @@ export default function factoryExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_before_settle", async (event, ctx) => {
+		if (session.live) return;
 		if (event.outcome !== "completed") {
 			await session.factory.cancelChildren(LEAD);
 			return;
@@ -100,7 +114,8 @@ export default function factoryExtension(pi: ExtensionAPI) {
 	// The final reply's usage is available only after the agent settles.
 	// An aborted run skips agent_before_settle, so stop its children here.
 	pi.on("agent_settled", async (event, ctx) => {
-		if (event.aborted) await session.factory.cancelChildren(LEAD);
+		session.notices?.settled();
+		if (event.aborted && !session.live) await session.factory.cancelChildren(LEAD);
 		await session.flushReports(ctx);
 	});
 }

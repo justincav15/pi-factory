@@ -5,10 +5,13 @@ import { LEAD } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import * as jobs from "../core/jobs.ts";
 import { type JobAction, jobRules } from "../core/permissions.ts";
+import { manageWork } from "../core/work.ts";
 import { delivery, toolOutput } from "./context.ts";
 
 const optionalString = Type.Optional(Type.String());
 const fields = {
+	jobId: optionalString,
+	work: optionalString,
 	id: optionalString,
 	ids: Type.Optional(Type.Array(Type.String())),
 	objective: optionalString,
@@ -27,8 +30,12 @@ const fields = {
 const argumentsSchema = Type.Object(fields);
 type JobRequest = Static<typeof argumentsSchema> & { action: JobAction };
 
-function parameters(allowed: JobAction[]) {
-	const keys = new Set(allowed.flatMap((name) => jobRules[name].fields));
+function parameters(allowed: JobAction[], root: boolean) {
+	const keys = new Set<keyof typeof fields>(allowed.flatMap((name) => jobRules[name].fields));
+	if (root) {
+		keys.add("jobId");
+		keys.add("work");
+	}
 	const selected = Type.Pick(argumentsSchema, [...keys]);
 	return Type.Object({ action: Type.Enum(allowed, { type: "string" }), ...selected.properties });
 }
@@ -40,14 +47,35 @@ export function jobTool(getFactory: () => Factory, actor: string, allowed: JobAc
 		executionMode: "sequential",
 		description: [
 			...allowed.map((name) => jobRules[name].help),
+			...(actor === LEAD
+				? ["Target jobId explicitly across jobs. On create, work attaches an existing unbound work ID."]
+				: []),
 			...(allowed.includes("accept") && allowed.includes("verify")
 				? ["Supply command on accept to verify after the whole batch succeeds."]
 				: []),
 		].join(" "),
-		parameters: parameters(allowed),
+		parameters: parameters(allowed, actor === LEAD),
 		async execute(_id, params, signal, _update, ctx) {
 			if (!allowed.includes(params.action)) throw new Error("Action unavailable.");
 			const factory = getFactory();
+			if (
+				actor === LEAD &&
+				factory.host.live &&
+				["accept", "reject", "verify", "finish", "snapshot", "reopen"].includes(params.action)
+			) {
+				const request: JobRequest = params;
+				const jobId = required(
+					params.action === "reopen" ? request.id : (request.jobId ?? factory.state.activeJobId),
+					"jobId",
+				);
+				return toolOutput(
+					factory.operations.enqueue(jobId, params.action, async (opSignal) => {
+						const output = await executeJob(factory, actor, { ...params, jobId }, ctx, opSignal);
+						if (operationFailed(output)) throw new Error(JSON.stringify(output));
+						return output;
+					}),
+				);
+			}
 			const result = await executeJob(factory, actor, params, ctx, signal);
 			if (ctx.hasUI && typeof result === "object" && "warning" in result && typeof result.warning === "string")
 				ctx.ui.notify(result.warning, "warning");
@@ -58,6 +86,16 @@ export function jobTool(getFactory: () => Factory, actor: string, allowed: JobAc
 	});
 }
 
+// Conflict and check failures return useful evidence even when a command did not throw.
+function operationFailed(output: Awaited<ReturnType<typeof executeJob>>) {
+	if (typeof output !== "object") return false;
+	if ("passed" in output) return !output.passed;
+	if (!("patches" in output)) return false;
+	if (output.patches.some((p) => p.error)) return true;
+	if ("error" in output && output.error) return true;
+	return "verification" in output && !output.verification?.passed;
+}
+
 async function executeJob(
 	factory: Factory,
 	actor: string,
@@ -65,14 +103,33 @@ async function executeJob(
 	ctx: ExtensionContext,
 	signal?: AbortSignal,
 ) {
-	const { id, title, inputs, previous } = params;
+	const { id, title, inputs, previous, jobId } = params;
 	switch (params.action) {
-		case "create":
-			return jobs.create(factory, {
+		case "create": {
+			const item = params.work ? factory.state.item(params.work) : undefined;
+			if (
+				item &&
+				(item.job ||
+					item.status !== "open" ||
+					factory.state.children(LEAD).some((r) => r.work === item.id && !r.result))
+			)
+				throw new Error("Choose open, unbound work without active runs.");
+			const created = await jobs.create(factory, {
 				objective: required(params.objective, "objective"),
 				from: params.from,
-				requirements: params.requirements,
+				requirements: params.requirements ?? (item ? factory.state.readArtifact(item.request) : undefined),
 			});
+			if (factory.host.live || item) {
+				const work = await manageWork(
+					factory,
+					item
+						? { action: "update", id: item.id, jobId: created.id }
+						: { action: "create", jobId: created.id, request: params.requirements ?? created.objective },
+				);
+				return { ...created, work: work.id };
+			}
+			return created;
+		}
 		case "init": {
 			const message = "Initialize Git with an empty base commit? Existing files stay untracked.";
 			if (!ctx.hasUI || !(await ctx.ui.confirm("Initialize Git", message)))
@@ -84,32 +141,37 @@ async function executeJob(
 		case "reopen":
 			return jobs.reopen(factory, required(id, "job id"));
 		case "snapshot":
-			return jobs.snapshot(factory, actor, { title, previous, inputs });
+			return jobs.snapshot(factory, actor, { title, previous, inputs }, jobId);
 		case "publish": {
 			const artifactTitle = required(title, "title");
-			return jobs.publish(factory, actor, {
-				kind: required(params.kind, "kind"),
-				title: artifactTitle,
-				content: required(params.content, "content"),
-				summary: params.summary ?? artifactTitle,
-				inputs,
-				previous,
-			});
+			return jobs.publish(
+				factory,
+				actor,
+				{
+					kind: required(params.kind, "kind"),
+					title: artifactTitle,
+					content: required(params.content, "content"),
+					summary: params.summary ?? artifactTitle,
+					inputs,
+					previous,
+				},
+				jobId,
+			);
 		}
 		case "accept": {
 			const ids = params.ids ?? [];
 			if (params.command !== undefined)
-				return jobs.acceptAndVerify(factory, actor, ids, required(params.command, "command"), signal);
+				return jobs.acceptAndVerify(factory, actor, ids, required(params.command, "command"), signal, jobId);
 			// Report the IDs a conflict left unattempted, as acceptance with a check does.
-			const patches = await jobs.acceptAll(factory, actor, ids, signal);
+			const patches = await jobs.acceptAll(factory, actor, ids, signal, jobId);
 			return { patches, pending: ids.slice(patches.length) };
 		}
 		case "reject":
-			return jobs.reject(factory, actor, required(id, "assignment id"), required(params.reason, "reason"));
+			return jobs.reject(factory, actor, required(id, "assignment id"), required(params.reason, "reason"), jobId);
 		case "verify":
-			return jobs.verify(factory, actor, params.command, signal);
+			return jobs.verify(factory, actor, params.command, signal, jobId);
 		case "finish":
-			return jobs.finish(factory, title);
+			return jobs.finish(factory, title, jobId);
 	}
 }
 

@@ -1,11 +1,12 @@
 // Optional event bridge. This package never imports Factory or opens a child's transcript.
 import type { EventBus, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { Turn } from "../capture.ts";
+import { type Turn, verificationEpisode } from "../capture.ts";
 import type { Host } from "../host.ts";
 import { primaryText } from "../recall.ts";
 import { memoryTools } from "./tools.ts";
 
 interface Child {
+	live?: boolean;
 	objective: string;
 	scope: string[];
 	add: (tools: ToolDefinition[], instructions: () => string) => void;
@@ -26,11 +27,35 @@ function isChild(value: unknown): value is Child {
 	);
 }
 
-export function connectFactory(events: EventBus, active: () => { host: Host; turn: Turn } | undefined) {
-	events.on("factory:verification", (data) => {
-		const chat = active();
+export interface LiveChat {
+	host: Host;
+	file: string;
+	cwd: string;
+}
+
+export function connectFactory(
+	events: EventBus,
+	active: () => { host: Host; turn: Turn } | undefined,
+	session: () => LiveChat | undefined = () => undefined,
+) {
+	const operations = new Map<string, { chat: LiveChat; job: string }>();
+	events.on("factory:operation", (data) => {
 		if (
-			!chat ||
+			!data ||
+			typeof data !== "object" ||
+			!("id" in data) ||
+			typeof data.id !== "string" ||
+			!("job" in data) ||
+			typeof data.job !== "string" ||
+			!("status" in data)
+		)
+			return;
+		const chat = session();
+		if (data.status === "queued" && chat) operations.set(data.id, { chat, job: data.job });
+		else operations.delete(data.id);
+	});
+	events.on("factory:verification", (data) => {
+		if (
 			!data ||
 			typeof data !== "object" ||
 			!("job" in data) ||
@@ -41,21 +66,41 @@ export function connectFactory(events: EventBus, active: () => { host: Host; tur
 			typeof data.passed !== "boolean"
 		)
 			return;
-		chat.turn.checks.push({ attempt: data.job, command: data.command, passed: data.passed });
+		const check = { attempt: data.job, command: data.command, passed: data.passed };
+		if ("live" in data && data.live) {
+			if (
+				!("operation" in data) ||
+				typeof data.operation !== "string" ||
+				!("entry" in data) ||
+				typeof data.entry !== "string"
+			)
+				return;
+			const origin = operations.get(data.operation);
+			if (!origin || origin.chat !== session() || origin.job !== check.attempt) return;
+			const { host, file, cwd } = origin.chat;
+			if (!host.session) return;
+			const episode = verificationEpisode(check, data.entry, host.session, file, cwd);
+			if (episode) host.store.capture(host.project, episode);
+			return;
+		}
+		active()?.turn.checks.push(check);
 	});
 	// A child sees only published project documents matching its assignment, never personal memory or episodes.
 	events.on("factory:child", (data) => {
-		const chat = active();
-		if (!chat || !isChild(data)) return;
-		const { project, store } = chat.host;
+		if (!isChild(data)) return;
+		const live = data.live ? session() : undefined;
+		const chat = data.live ? undefined : active();
+		const host = live?.host ?? chat?.host;
+		if (!host) return;
+		const { project, store } = host;
 		// Keep both objective and paths represented in the twelve-term FTS query.
 		const terms = (value: string) => [...new Set(value.toLowerCase().match(/[\p{L}\p{N}_]+/gu))];
 		const objective = terms(data.objective);
 		const query = [...new Set([...objective.slice(0, 8), ...terms(data.scope.join(" ")), ...objective.slice(8)])];
 		const keys = store.search({ project }, query.join(" "), "project");
 		if (!keys.length) return;
-		const lookup = { host: chat.host, reader: { project, childIds: new Set(keys) }, used: chat.turn.used };
-		const current = () => (active()?.turn === chat.turn ? lookup : undefined);
-		data.add(memoryTools(current, true), () => (current() ? primaryText(chat.host, lookup.reader) : ""));
+		const lookup = { host, reader: { project, childIds: new Set(keys) }, used: chat?.turn.used ?? new Set<string>() };
+		const current = () => ((live ? session() === live : chat && active()?.turn === chat.turn) ? lookup : undefined);
+		data.add(memoryTools(current, true), () => (current() ? primaryText(host, lookup.reader) : ""));
 	});
 }

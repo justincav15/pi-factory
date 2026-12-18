@@ -24,6 +24,14 @@ export interface PrunePlan {
 	keep: Worktree[];
 }
 
+function busy(factory: Factory, job: string) {
+	const { state } = factory;
+	return (
+		state.children(LEAD).some((r) => r.job === job && !r.result) ||
+		[...state.operations.values()].some((o) => o.job === job && (o.status === "running" || o.status === "queued"))
+	);
+}
+
 /**
  * Judge only the selected Pi branch's records. Worktrees that only another branch knows are never listed.
  * Removal requires HEAD and branch to match the record. Abandoned work in an open job must also be unchanged.
@@ -34,6 +42,10 @@ export async function planPrune(factory: Factory): Promise<PrunePlan> {
 	for (const job of state.jobs.values()) {
 		if (!job.commit || !existsSync(job.cwd)) continue;
 		const item = { id: job.id, path: job.cwd };
+		if (busy(factory, job.id)) {
+			plan.keep.push({ ...item, reason: "active work" });
+			continue;
+		}
 		if (job.id === state.activeJobId) {
 			plan.keep.push({ ...item, reason: "selected job" });
 			continue;
@@ -96,6 +108,13 @@ export async function prune(factory: Factory, plan: PrunePlan) {
 	const kept: Worktree[] = [...plan.keep];
 	for (const { head, branch, clean, ...item } of plan.remove) {
 		const problem = await check(item.path, { head, branch, clean });
+		if (
+			branch &&
+			(factory.state.activeJobId === item.id || !factory.state.job(item.id).commit || busy(factory, item.id))
+		) {
+			kept.push({ ...item, reason: "job active since listing" });
+			continue;
+		}
 		if (problem) {
 			kept.push({ ...item, reason: `${problem} since listing` });
 			continue;

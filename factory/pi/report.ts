@@ -31,7 +31,7 @@ export async function reportCommand(state: SessionState, ctx: ExtensionContext, 
 
 /** Measure the lead from the selected Pi branch, then build the report. */
 export function reportFor(state: SessionState, entries: SessionEntry[], jobId?: string, now = Date.now()) {
-	return buildReport(state, measureLead(entries, jobId, now), jobId, now);
+	return buildReport(state, measureLead(entries, jobId, now, state), jobId, now);
 }
 
 export function formatReport(report: FactoryReport, page = 1): string {
@@ -45,6 +45,16 @@ export function formatReport(report: FactoryReport, page = 1): string {
 		`Elapsed ${duration(report.elapsedMs)} · ${tokens(report.tokens)} tokens · reported cost ${money(report.cost)}`,
 		`Peak lead context ${lead.peakContextTokens ? tokens(lead.peakContextTokens) : "n/a"}${timing} · ${lead.turns} lead turns`,
 	];
+	const { usage } = report;
+	lines.push(
+		`Cache read ${tokens(usage.cacheRead)} · write ${tokens(usage.cacheWrite)} · ${usage.compactions} compactions`,
+		`Read-only assignments ${money(report.readOnlyCost)} · unsuccessful runs ${money(report.failedCost)}`,
+	);
+	if (report.sharedLead) lines.push("Shared lead usage is in /report session.");
+	if (report.verifiedOutcomes)
+		lines.push(
+			`${report.verifiedOutcomes} verified outcomes · ${money(report.costPerVerifiedOutcome!)} each${report.verifiedPerHour === null ? "" : ` · ${report.verifiedPerHour.toFixed(2)}/h`}`,
+		);
 	if (report.verificationFailures) lines.push(`Failed checks ${report.verificationFailures}`);
 	if (report.questions.children || report.questions.user)
 		lines.push(`Questions ${report.questions.children} from children · ${report.questions.user} to the user`);
@@ -129,7 +139,22 @@ function requestsJobSelection(message: AssistantMessage) {
 
 // A selection changes inside a tool call, after Pi has recorded the assistant request that made it.
 // Hold that request until the next message so creating or selecting a job charges the destination.
-export function measureLead(entries: SessionEntry[], jobId: string | undefined, now: number): LeadMeasure {
+export function measureLead(
+	entries: SessionEntry[],
+	jobId: string | undefined,
+	now: number,
+	state: SessionState,
+): LeadMeasure {
+	const sharedLead = !!jobId && [...state.work.values()].some((w) => w.job === jobId);
+	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, compactions: 0 };
+	const includes = (run: { job?: string; work?: string }) =>
+		!jobId || (run.job ?? (run.work && state.item(run.work).job)) === jobId;
+	function count(value: Usage) {
+		usage.input += value.input;
+		usage.output += value.output;
+		usage.cacheRead += value.cacheRead;
+		usage.cacheWrite += value.cacheWrite;
+	}
 	let selected: string | undefined;
 	let started: number | undefined;
 	let finished: number | undefined;
@@ -150,13 +175,14 @@ export function measureLead(entries: SessionEntry[], jobId: string | undefined, 
 	let peakConcurrency = 0;
 
 	function account(usage: Usage) {
+		count(usage);
 		tokens += calculateContextTokens(usage);
 		cost += usage.cost.total;
 	}
 
 	function flush() {
 		if (!pending) return;
-		if (!jobId || selected === jobId) {
+		if (!sharedLead && (!jobId || selected === jobId)) {
 			account(pending.usage);
 			turns++;
 			if (pendingAfterDelegation) turnsAfterDelegation++;
@@ -173,7 +199,13 @@ export function measureLead(entries: SessionEntry[], jobId: string | undefined, 
 
 	for (const entry of entries) {
 		const change = factoryChange(entry);
-		if (change?.kind === "run" && (!jobId || change.value.job === jobId)) {
+		if (entry.type === "usage" && entry.kind === "subagent" && entry.note) {
+			const run = state.runs.get(entry.note);
+			if (run && includes(run)) count(entry.usage);
+		}
+		if (change?.kind === "work" && jobId && state.item(change.value.id).job === jobId)
+			started ??= Date.parse(entry.timestamp);
+		if (change?.kind === "run" && includes(change.value)) {
 			const run = change.value;
 			if (run.parent === LEAD) delegated = true;
 			if (run.result || (run.phase && run.phase !== "running")) active.delete(run.id);
@@ -206,7 +238,8 @@ export function measureLead(entries: SessionEntry[], jobId: string | undefined, 
 				if (!requestsJobSelection(pending)) flush();
 			}
 		}
-		if (jobId && selected !== jobId) continue;
+		if (sharedLead || (jobId && selected !== jobId)) continue;
+		if (entry.type === "compaction") usage.compactions++;
 		if (entry.type === "usage" && entry.kind !== "subagent") account(entry.usage);
 		if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) account(entry.usage);
 		if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage)
@@ -215,6 +248,8 @@ export function measureLead(entries: SessionEntry[], jobId: string | undefined, 
 	flush();
 	if (!jobId && entries.length) started = Date.parse(entries[0].timestamp);
 	return {
+		usage,
+		sharedLead,
 		peakConcurrency,
 		verificationFailures: failures.size,
 		elapsedMs: started === undefined ? null : Math.max(0, (finished ?? now) - started),

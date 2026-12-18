@@ -4,6 +4,7 @@ import { type Static, Type } from "typebox";
 import type { AgentProfile } from "./config.ts";
 
 export const FACTORY_ENTRY = "factory.v1";
+export const WORK_ENTRY = "factory.work.v1";
 export const LEAD = "lead";
 export type ArtifactRef = string;
 
@@ -46,7 +47,42 @@ export const questionSchema = Type.Object({
 export type QuestionRequest = Static<typeof questionSchema>;
 
 /** One escalation and, once given, the parent's answer. */
-export type Question = QuestionRequest & { answer?: string };
+export type Question = QuestionRequest & { id?: string; answer?: string };
+
+export type WorkItem = Readonly<{
+	id: string;
+	objective: string;
+	request: ArtifactRef;
+	job?: string;
+	priority: "low" | "normal" | "urgent";
+	after: string[];
+	status: "open" | "deferred" | "done" | "cancelled";
+	created: number;
+	updated: number;
+	evidence?: string;
+}>;
+
+export type Decision = Readonly<
+	QuestionRequest & {
+		id: string;
+		work: string[];
+		dismissed?: boolean;
+		evidence?: ArtifactRef;
+		questions: { run: string; id: string }[];
+		created: number;
+		answer?: string;
+	}
+>;
+
+export type Operation = Readonly<{
+	id: string;
+	job: string;
+	action: string;
+	status: "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
+	summary?: string;
+	started: number;
+	ended?: number;
+}>;
 
 /** Delegation fills both defaults before saving a run or starting its Pi session. */
 export type ResolvedAssignment = Assignment & {
@@ -93,6 +129,7 @@ export interface AgentResult {
 }
 
 export interface Check {
+	workVersion?: string;
 	command: string;
 	tree: string;
 	exitCode: number;
@@ -120,11 +157,13 @@ export type Run = Readonly<{
 	phase?: "queued" | "running" | "waiting";
 	queuedAt?: number;
 	queueMs?: number;
+	compactions?: number;
 	/** New pins and their rationale. Original inputs remain readable. */
 	grants?: readonly { inputs: ArtifactRef[]; message: string }[];
 	id: string;
 	parent: string;
 	job?: string;
+	work?: string;
 	assignment: ResolvedAssignment;
 	profile: AgentProfile;
 	cwd: string;
@@ -159,13 +198,17 @@ export function currentInputs(run: Run): ArtifactRef[] {
 }
 
 /** Each Pi entry replaces one record. Replay only the selected Pi session branch. */
+export type WorkChange =
+	{ kind: "work"; value: WorkItem } | { kind: "decision"; value: Decision } | { kind: "operation"; value: Operation };
+
 export type Change =
+	| WorkChange
 	| { kind: "run"; value: Run }
 	| { kind: "job"; value: Job }
 	| { kind: "select"; value?: string }
 	| { kind: "artifact"; value: Artifact };
 
-export function newId(prefix: "job" | "run" | "a") {
+export function newId(prefix: "job" | "run" | "a" | "work" | "decision" | "q" | "op") {
 	return `${prefix}-${randomUUID().slice(0, 12)}`;
 }
 

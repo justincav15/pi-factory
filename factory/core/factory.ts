@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import * as git from "../workspace/git.ts";
-import { assignmentBatch } from "./assignments.ts";
+import { assignmentBatch, type Prepared, type Target } from "./assignments.ts";
 import type { Capability, FactoryConfig, Profiles } from "./config.ts";
 import {
 	type AgentResult,
@@ -12,15 +12,18 @@ import {
 	currentInputs,
 	type Job,
 	LEAD,
+	newId,
 	openQuestion,
 	type QuestionRequest,
 	type Run,
 } from "./contracts.ts";
 import { captureCandidate } from "./jobs.ts";
+import { JobOperations } from "./operations.ts";
 import { allowedJobActions, type JobAction } from "./permissions.ts";
 import { ChildSlots } from "./scheduling.ts";
 import type { SessionState } from "./state.ts";
 import { brief, type RunSummary, summarizeRun } from "./views.ts";
+import { workVersion } from "./work.ts";
 
 export interface RunControl {
 	signal: AbortSignal;
@@ -40,6 +43,8 @@ export interface CommandResult {
 
 /** The host supplies these effects: Pi today, another runtime later. Tests replace them without a model. */
 export interface FactoryHost {
+	live?: boolean;
+	onJournalError?: (error: unknown) => void;
 	execute: (factory: Factory, run: Run, control: RunControl) => Promise<AgentResult>;
 	verify: (cwd: string, command: string, signal?: AbortSignal) => Promise<CommandResult>;
 	/** Only a new lead check can emit evidence. Saving or replaying a finished job cannot. */
@@ -52,12 +57,15 @@ interface LiveTask {
 	controller: AbortController;
 	control: RunControl;
 	done: Promise<void>;
+	finishing?: boolean;
+	steered?: boolean;
 	answer?: (text: string) => void;
 }
 
 interface CollectOptions {
 	ids?: string[];
 	any?: boolean;
+	poll?: boolean;
 	signal?: AbortSignal;
 }
 
@@ -68,6 +76,8 @@ export class Factory {
 
 	private readonly cwd: string;
 	readonly slots: ChildSlots;
+	readonly operations: JobOperations;
+	readonly config: FactoryConfig;
 	private readonly checks: Record<string, string>;
 	readonly sharedPatterns: string[];
 	private root?: Promise<string>;
@@ -80,7 +90,9 @@ export class Factory {
 
 	constructor(state: SessionState, config: FactoryConfig, cwd: string, host: FactoryHost) {
 		this.state = state;
-		this.slots = new ChildSlots(state, config.maxConcurrentChildren);
+		this.config = config;
+		this.operations = new JobOperations(state, host.onJournalError);
+		this.slots = new ChildSlots(state, config.maxConcurrentChildren ?? (host.live ? 4 : undefined));
 		this.checks = config.requiredChecks ?? {};
 		this.profiles = config.profiles;
 		this.sharedPatterns = config.shared;
@@ -89,13 +101,18 @@ export class Factory {
 	}
 
 	get runningCount() {
-		return this.tasks.size;
+		return this.tasks.size + this.operations.size;
 	}
 
 	/** The original checkout. Outside Git, the launch directory until a job initializes it. */
 	repositoryRoot(): Promise<string> {
 		this.root ??= git.repository(this.cwd).then((root) => root ?? resolve(this.cwd));
 		return this.root;
+	}
+
+	currentCheck(id: string) {
+		const check = this.state.job(id).check;
+		return check?.passed && check.workVersion === workVersion(this.state, id);
 	}
 
 	async requiredCheck(job?: Job) {
@@ -131,8 +148,14 @@ export class Factory {
 	}
 
 	/** Only the root follows job selection. Descendants keep their original job and directory. */
-	jobIdFor(actor: string) {
-		return actor === LEAD ? this.state.activeJobId : this.state.run(actor).job;
+	jobIdFor(actor: string, jobId?: string) {
+		if (actor !== LEAD && jobId !== undefined && this.state.run(actor).job !== jobId)
+			throw new Error("Assignment belongs to another job.");
+		return actor === LEAD
+			? jobId === undefined
+				? this.state.activeJobId
+				: this.state.job(jobId).id
+			: this.state.run(actor).job;
 	}
 
 	async workspaceFor(
@@ -175,9 +198,9 @@ export class Factory {
 
 	/** Reserve the job or child from the first Git read through publication of the result.
 	 * Acquiring after an await lets a later request overtake an earlier one. */
-	async withVerification<T>(actor: string, check: () => Promise<T>): Promise<T> {
+	async withVerification<T>(actor: string, check: () => Promise<T>, jobId?: string): Promise<T> {
 		this.requireJobAction(actor, "verify");
-		const job = actor === LEAD ? this.state.job() : undefined;
+		const job = actor === LEAD ? this.state.job(jobId) : undefined;
 		if (job?.commit) throw new Error("Job finished. Explicitly reopen its branch or create another job.");
 		const owner = job?.id ?? actor;
 		if (this.verifying.has(owner)) throw new Error("Verification is already running in this worktree.");
@@ -189,14 +212,14 @@ export class Factory {
 		}
 	}
 
-	async delegate(parent: string, assignment: Assignment): Promise<string> {
+	async delegate(parent: string, assignment: Assignment, target?: Target): Promise<string> {
 		this.requireCapability(parent, "delegate");
-		return this.start(await assignmentBatch(this, parent)(assignment));
+		return this.start(await assignmentBatch(this, parent, [], target)(assignment));
 	}
 
-	async dispatch(parent: string, assignments: Assignment[], inputs?: string[], signal?: AbortSignal) {
+	async dispatch(parent: string, assignments: Assignment[], inputs?: string[], signal?: AbortSignal, target?: Target) {
 		this.requireCapability(parent, "delegate");
-		const prepare = assignmentBatch(this, parent, inputs);
+		const prepare = assignmentBatch(this, parent, inputs, target);
 		const results: ({ profile: string; id: string } | { profile: string; error: string })[] = [];
 		let index = 0;
 		const launch = async () => {
@@ -213,13 +236,14 @@ export class Factory {
 		};
 		await Promise.all(Array.from({ length: Math.min(4, assignments.length) }, launch));
 		if (signal?.aborted) {
-			await Promise.all(results.map((r) => ("id" in r ? this.cancel(parent, r.id) : undefined)));
+			if (parent !== LEAD || !this.host.live)
+				await Promise.all(results.map((r) => ("id" in r ? this.cancel(parent, r.id) : undefined)));
 			signal.throwIfAborted();
 		}
 		return results;
 	}
 
-	private async start(prepared: Run, signal?: AbortSignal) {
+	private async start({ run: prepared, open }: Prepared, signal?: AbortSignal) {
 		const { parent } = prepared;
 		const run: Run =
 			this.slots.limit !== undefined
@@ -229,6 +253,19 @@ export class Factory {
 			signal?.throwIfAborted();
 			// The parent may have stopped while the worktree was being created.
 			this.activeProfile(parent);
+			if (run.job && parent === LEAD) {
+				this.operations.assertMutable(run.job);
+				if (run.assignment.workspace === "edit" && this.state.job(run.job).commit) throw new Error("Job finished.");
+			}
+			if (run.work) {
+				const item = this.state.item(run.work);
+				if (
+					item.status === "done" ||
+					item.status === "cancelled" ||
+					(parent === LEAD && (!run.assignment.inputs.includes(item.request) || run.job !== item.job))
+				)
+					throw new Error("Work changed during dispatch.");
+			}
 			this.state.startRun(run);
 		} catch (error) {
 			await git.releaseWorktree(await this.repositoryRoot(), run);
@@ -245,7 +282,7 @@ export class Factory {
 		};
 		// Register the task before a fast child can finish or delegate again.
 		const done = Promise.resolve()
-			.then(() => this.execute(run, control))
+			.then(() => this.execute(run, control, open))
 			// Detached runs may finish long before anyone calls collect().
 			.catch((error) => this.state.interruptRun(run.id, `Could not record completion: ${error}`))
 			.finally(() => {
@@ -257,15 +294,20 @@ export class Factory {
 		return run.id;
 	}
 
-	private async execute(run: Run, control: RunControl) {
+	private async execute(run: Run, control: RunControl, open?: Prepared["open"]) {
 		let result: AgentResult;
 		let candidate: Candidate | undefined;
 		try {
 			await this.slots.enter(run.id, control.signal);
 			control.signal.throwIfAborted();
+			if (open) run = await open();
+			control.signal.throwIfAborted();
 			result = await this.host.execute(this, this.state.run(run.id), control);
 			control.signal.throwIfAborted();
+			const task = this.liveTask(run.id);
+			task.finishing = true;
 			if (result.status === "completed") candidate = await captureCandidate(this, run);
+			control.signal.throwIfAborted();
 		} catch (error) {
 			result = control.signal.aborted
 				? agentResult("cancelled", "Cancelled by parent.")
@@ -311,8 +353,9 @@ export class Factory {
 	 * Return open questions from direct children at once. Otherwise wait for the selected children to finish.
 	 * A parent can therefore never wait on a child that is waiting on the parent.
 	 */
-	async collect(actor: string, { ids, any, signal }: CollectOptions = {}): Promise<RunSummary[]> {
-		const actorSignal = this.tasks.get(actor)?.controller.signal;
+	async collect(actor: string, { ids, any, signal, poll }: CollectOptions = {}): Promise<RunSummary[]> {
+		const actorTask = this.tasks.get(actor);
+		const actorSignal = actorTask?.controller.signal;
 		if (actorSignal) signal = signal && signal !== actorSignal ? AbortSignal.any([actorSignal, signal]) : actorSignal;
 		const targets = ids
 			? [...new Set(ids)].map((id) => this.state.child(actor, id).id)
@@ -321,12 +364,14 @@ export class Factory {
 					.filter((run) => !run.delivered)
 					.map((run) => run.id);
 		const abort = () => {
-			for (const id of targets) this.abortSubtree(id);
+			if (!poll) for (const id of targets) this.abortSubtree(id);
 			this.wake(actor);
 		};
 		const finished = (id: string) => !!this.state.run(id).result;
 		const ready = () =>
 			signal?.aborted ||
+			poll ||
+			actorTask?.steered ||
 			!targets.length ||
 			this.state.children(actor).some((run) => openQuestion(run)) ||
 			(any ? targets.some(finished) : targets.every(finished));
@@ -344,9 +389,10 @@ export class Factory {
 				await (actorSignal ? this.slots.wait(actor, waitUntilReady(), actorSignal) : waitUntilReady());
 			if (signal?.aborted) {
 				abort();
-				await Promise.all(targets.map((id) => this.tasks.get(id)?.done));
+				if (!poll) await Promise.all(targets.map((id) => this.tasks.get(id)?.done));
 				signal.throwIfAborted();
 			}
+			if (actorTask) actorTask.steered = false;
 			const waiting = this.state.children(actor).filter((run) => openQuestion(run));
 			const completed = targets.filter(finished).map((id) => this.state.run(id));
 			for (const run of completed) if (!run.delivered) this.state.updateRun(run.id, { delivered: true });
@@ -373,6 +419,20 @@ export class Factory {
 			}
 			this.shown.set(actor, new Set(keys));
 			if (!repeated) return results;
+			if (this.host.live) {
+				if (actor === LEAD) return results;
+				// Preserve a descendant's live session when its parent tries to finish without resolving a question.
+				const child = results[0].id;
+				const question = openQuestion(this.state.run(child))!;
+				const answer = await this.ask(
+					actor,
+					{ question: question.question, options: question.options, recommendation: question.recommendation },
+					signal,
+				);
+				if (openQuestion(this.state.run(child))?.id === question.id)
+					await this.message(actor, child, answer, [], question.id);
+				continue;
+			}
 			for (const result of results) await this.message(actor, result.id, unanswered);
 		}
 	}
@@ -398,7 +458,7 @@ export class Factory {
 		const task = this.liveTask(actor);
 		if (task.answer) throw new Error("Wait for the answer to your previous question.");
 		const run = this.state.run(actor);
-		this.state.updateRun(actor, { questions: [...run.questions, { ...request }] });
+		this.state.updateRun(actor, { questions: [...run.questions, { ...request, id: newId("q") }] });
 		const { promise, resolve, reject } = Promise.withResolvers<string>();
 		const stop = () => reject(new Error("Assignment stopped while waiting for an answer."));
 		task.answer = resolve;
@@ -415,10 +475,25 @@ export class Factory {
 	}
 
 	/** Answer a direct child's open question, or steer any running descendant. */
-	async message(actor: string, id: string, text: string, inputs: string[] = []): Promise<"answered" | "steered"> {
+	async message(
+		actor: string,
+		id: string,
+		text: string,
+		inputs: string[] = [],
+		reply?: string,
+	): Promise<"answered" | "steered"> {
 		const run = this.state.child(actor, id, "descendant");
 		const task = this.tasks.get(id);
-		if (!task || run.result || task.controller.signal.aborted) throw new Error("Assignment is no longer running.");
+		if (!task || task.finishing || run.result || task.controller.signal.aborted)
+			throw new Error("Assignment is no longer running.");
+		if (reply && reply !== "steer" && (run.parent !== actor || !task.answer || openQuestion(run)?.id !== reply))
+			throw new Error("That question is no longer pending for this parent.");
+		if (
+			reply &&
+			reply !== "steer" &&
+			[...this.state.decisions.values()].some((d) => !d.answer && d.questions.some((q) => q.id === reply))
+		)
+			throw new Error("Reply to the pending user decision instead.");
 		if (inputs.length) {
 			this.state.child(actor, id);
 			for (const key of inputs) {
@@ -428,9 +503,10 @@ export class Factory {
 				this.state.readArtifact(key);
 			}
 			this.state.updateRun(id, { grants: [...(run.grants ?? []), { inputs: [...new Set(inputs)], message: text }] });
-			text += `\nUpdated inputs available via inspect: ${inputs.join(", ")}`;
+			if (!reply || reply === "steer" || inputs.some((key) => this.state.artifact(key).kind !== "decision"))
+				text += `\nUpdated inputs available via inspect: ${inputs.join(", ")}`;
 		}
-		if (task.answer && run.parent === actor) {
+		if (task.answer && run.parent === actor && reply !== "steer" && (reply || !this.host.live)) {
 			const questions = run.questions.map((question, i) =>
 				i === run.questions.length - 1 ? { ...question, answer: text } : question,
 			);
@@ -441,6 +517,10 @@ export class Factory {
 			return "answered";
 		}
 		await task.control.steer(text);
+		if (this.waiters.has(id)) {
+			task.steered = true;
+			this.wake(id);
+		}
 		return "steered";
 	}
 
@@ -467,6 +547,6 @@ export class Factory {
 
 	async close() {
 		this.closed = true;
-		await this.cancelChildren(LEAD);
+		await Promise.all([this.cancelChildren(LEAD), this.operations.close()]);
 	}
 }

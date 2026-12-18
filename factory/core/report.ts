@@ -2,6 +2,7 @@
 import { assertWorkspace, workingTree } from "../workspace/git.ts";
 import { type Job, patchDisposition, runStatus } from "./contracts.ts";
 import type { SessionState } from "./state.ts";
+import { jobWork, workVersion } from "./work.ts";
 
 export type FactoryReport = Awaited<ReturnType<typeof buildReport>>;
 
@@ -10,6 +11,8 @@ export interface LeadMeasure {
 	elapsedMs: number | null;
 	peakConcurrency: number;
 	verificationFailures: number;
+	usage: { input: number; output: number; cacheRead: number; cacheWrite: number; compactions: number };
+	sharedLead: boolean;
 	lead: {
 		models: string[];
 		tokens: number;
@@ -25,7 +28,7 @@ export interface LeadMeasure {
 /** An omitted job ID includes planning and investigation outside a job. */
 export async function buildReport(
 	state: SessionState,
-	{ lead, elapsedMs, peakConcurrency, verificationFailures }: LeadMeasure,
+	{ lead, elapsedMs, peakConcurrency, verificationFailures, usage, sharedLead }: LeadMeasure,
 	jobId?: string,
 	now = Date.now(),
 ) {
@@ -41,10 +44,16 @@ export async function buildReport(
 	};
 	const dispatches = new Map<string, number>();
 	let queueMs = 0;
+	let readOnlyCost = 0;
+	let childCompactions = 0;
+	let failedCost = 0;
 
 	// Each run already contains its own usage, excluding descendants. Never add the Pi receipts again.
 	for (const run of state.runs.values()) {
-		if (jobId && run.job !== jobId) continue;
+		if (jobId && (run.job ?? (run.work && state.item(run.work).job)) !== jobId) continue;
+		if (run.assignment.workspace === "read") readOnlyCost += run.cost;
+		if (run.result && run.result.status !== "completed") failedCost += run.cost;
+		childCompactions += run.compactions ?? 0;
 		delegatedTokens += run.tokens;
 		delegatedCost += run.cost;
 		const name = run.assignment.profile;
@@ -80,6 +89,13 @@ export async function buildReport(
 	}
 
 	const tokens = lead.tokens + delegatedTokens;
+	const cost = lead.cost + delegatedCost;
+	const verifiedJobs = (job ? [job] : [...state.jobs.values()]).filter((j) => j.commit && j.check?.passed);
+	let outcomes = 0;
+	for (const verified of verifiedJobs) {
+		const items = jobWork(state, verified.id);
+		outcomes += items.length ? items.filter((w) => w.status === "done" && w.evidence).length : 1;
+	}
 	return {
 		job: job && { id: job.id, objective: job.objective, branch: job.branch, commit: job.commit },
 		elapsedMs,
@@ -91,7 +107,15 @@ export async function buildReport(
 		lead,
 		agents,
 		tokens,
-		cost: lead.cost + delegatedCost,
+		cost,
+		sharedLead,
+		usage: { ...usage, compactions: usage.compactions + childCompactions },
+		readOnlyCost,
+		failedCost,
+		verifiedJobs: verifiedJobs.length,
+		verifiedOutcomes: outcomes,
+		costPerVerifiedOutcome: outcomes ? cost / outcomes : null,
+		verifiedPerHour: elapsedMs ? (outcomes * 3600000) / elapsedMs : null,
 		delegatedTokens,
 		delegatedCost,
 		delegatedTokenShare: tokens ? delegatedTokens / tokens : null,
@@ -99,17 +123,18 @@ export async function buildReport(
 		questions: { children: childQuestions, user: lead.userQuestions },
 		patches,
 		verification: job && {
-			status: await verificationStatus(job),
+			status: await verificationStatus(job, state),
 			evidence: job.check?.evidence,
 			tree: job.check?.tree,
 		},
 	};
 }
 
-async function verificationStatus(job: Job) {
+async function verificationStatus(job: Job, state: SessionState) {
 	if (!job.check) return "not verified";
 	if (!job.check.passed) return "failed";
 	if (job.commit) return "passed";
+	if (job.check.workVersion !== workVersion(state, job.id)) return "stale";
 	try {
 		await assertWorkspace(job.cwd, job.branch);
 		return (await workingTree(job.cwd)) === job.check.tree ? "passed" : "stale";

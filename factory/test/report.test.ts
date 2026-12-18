@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import { agentResult, LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
+import { manageWork } from "../core/work.ts";
 import { formatReport, reportFor } from "../pi/report.ts";
 import { fixture } from "./fixture.ts";
 
@@ -115,4 +116,72 @@ test("an empty report and paged agent trees remain readable without token or tim
 	assert.ok(!page.includes(all.agents[16].id));
 	assert.ok(formatReport(all, 2).includes(all.agents[16].id));
 	assert.throws(() => formatReport(all, 3), /2 page/);
+});
+
+test("session costs retain planning, failed attempts and shared lead usage exactly once", async (t) => {
+	const { factory, host, session, recordUsage, replay } = await fixture(t, [], {
+		live: true,
+		maxConcurrentChildren: 1,
+	});
+	const item = await manageWork(factory, { action: "create", request: "Implement the public interface" });
+	session.appendMessage(reply(100));
+	host.execute = async (f, r) => {
+		const { usage } = reply(50);
+		f.state.addUsage(r.id, usage.cacheRead, usage.cost.total);
+		recordUsage({ kind: "subagent", provider: "faux", model: "faux-1", note: r.id, usage });
+		if (r.assignment.profile === "scout") return agentResult("failed", "Not found");
+		if (r.assignment.workspace === "read") {
+			assert.ok(!r.profile.capabilities.includes("edit"));
+			const scout = await f.delegate(r.id, { profile: "scout", objective: "Locate interface" });
+			await f.collect(r.id);
+			assert.equal(f.state.run(scout).result?.status, "failed");
+			const plan = jobs.publish(f, r.id, {
+				kind: "plan",
+				title: "Kickoff",
+				summary: "Add one method",
+				content: "Use existing naming and test it.",
+			});
+			return agentResult("completed", plan);
+		}
+		assert.equal(r.assignment.profile, "worker");
+		assert.match(f.state.readArtifact(r.assignment.inputs.at(-1)!), /existing naming/);
+		writeFileSync(join(r.cwd, "interface"), "Implemented");
+		return agentResult("completed", "Done");
+	};
+	const planner = await factory.delegate(
+		LEAD,
+		{ profile: "domainLead", workspace: "read", objective: "Plan" },
+		{ work: item.id },
+	);
+	const [plan] = await factory.collect(LEAD);
+	assert.equal(plan.status, "completed", plan.summary);
+	const job = await jobs.create(factory, { objective: "Interface" });
+	await manageWork(factory, { action: "update", id: item.id, jobId: job.id });
+	const worker = await factory.delegate(
+		LEAD,
+		{ profile: "worker", objective: "Implement", inputs: [plan.summary] },
+		{ work: item.id },
+	);
+	assert.notEqual(planner, worker);
+	const [result] = await factory.collect(LEAD);
+	assert.equal(result.status, "completed", result.summary);
+	await jobs.acceptAndVerify(factory, LEAD, [worker], "test -s interface");
+	await jobs.finish(factory);
+	session.appendCompaction("Done", null, 12, undefined, false, reply(25).usage);
+	const state = replay().state;
+	const entries = session.getBranch();
+	const all = await reportFor(state, entries);
+	const scoped = await reportFor(state, entries, job.id);
+	assert.equal(all.verifiedJobs, 1);
+	assert.equal(all.verifiedOutcomes, 1);
+	assert.equal(all.costPerVerifiedOutcome, 2.75);
+	assert.equal(all.readOnlyCost, 1);
+	assert.equal(all.failedCost, 0.5);
+	assert.equal(all.usage.cacheRead, 275);
+	assert.equal(all.usage.compactions, 1);
+	assert.equal(scoped.cost, 1.5);
+	assert.equal(scoped.usage.cacheRead, 150);
+	assert.equal(scoped.lead.cost, 0);
+	assert.equal(scoped.agents.length, 3);
+	assert.equal(scoped.sharedLead, true);
 });

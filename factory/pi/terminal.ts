@@ -5,18 +5,27 @@ import { planPrune, prune, type Worktree } from "../core/cleanup.ts";
 import { LEAD, runStatus } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import type { SessionState } from "../core/state.ts";
-import { artifactList, brief, inspect, loadView } from "../core/views.ts";
+import { artifactList, brief, inspect, loadView, pendingDecisions, workView } from "../core/views.ts";
+import { answerDecision, cancelTarget } from "../core/work.ts";
 import { reportCommand } from "./report.ts";
 
 export function displayStatus(ctx: ExtensionContext, state: SessionState) {
-	if (ctx.mode !== "tui") return;
+	if (ctx.mode !== "tui" && ctx.mode !== "rpc") return;
 	const job = state.activeJobId ? state.job() : undefined;
 	const runs = [...state.runs.values()];
 	const live = runs.filter((run) => !run.result);
 	const { running, queued, waiting, cost } = loadView(state, LEAD);
+	const open = workView(state);
+	const decisions = pendingDecisions(state).length;
+	const activeOps = [...state.operations.values()].filter(
+		(op) => op.status === "queued" || op.status === "running",
+	).length;
 	const stats = [
 		"factory",
 		job?.branch ?? "no job",
+		...(open.length ? [`${open.length} open · ${open.filter((w) => w.phase === "blocked").length} blocked`] : []),
+		...(decisions ? [`${decisions} decision${decisions === 1 ? "" : "s"}`] : []),
+		...(activeOps ? [`${activeOps} operation${activeOps === 1 ? "" : "s"}`] : []),
 		`${running} running`,
 		...(queued ? [`${queued} queued`] : []),
 		...(waiting ? [`${waiting} waiting`] : []),
@@ -57,6 +66,9 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 			`Factory · ${join(agentDir, "factory.json")}`,
 			...Object.entries(factory.profiles).map(([name, profile]) => `${name}  ${profile.model}  ${profile.thinking}`),
 			"/report [job-id|session] [page]  /jobs  /agents  /artifacts  /inspect <id>",
+			factory.host.live
+				? "Live · /work  /decisions  /answer <decision-id> <text>"
+				: "Foreground · waits for all assignments",
 			"/message <id> <text>  /cancel <id>  /prune [--yes]",
 			`Concurrent children: ${factory.slots.limit ?? "unlimited"} · Required check: ${(await factory.requiredCheck()) ?? "agent choice"}`,
 			`Shared from checkout: ${factory.sharedPatterns.join(", ") || "none"}`,
@@ -69,21 +81,63 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 		"Show model costs, time, verification and the agent tree for a job or session",
 		(factory, args, ctx) => reportCommand(factory.state, ctx, args),
 	);
+	command("work", "List open work, owners, dependencies and operations", ({ state }, id) => {
+		if (id) return inspect(state, LEAD, id);
+		const lines = workView(state).map((w) =>
+			[w.id, w.phase, w.priority, w.job, ...w.owners, ...w.blocked, brief(w.objective.replace(/\s+/g, " "), 80)]
+				.filter(Boolean)
+				.join("  "),
+		);
+		for (const op of state.operations.values())
+			if (!op.ended) lines.push(`${op.id}  ${op.status}  ${op.action}  ${op.job}`);
+		for (const d of pendingDecisions(state)) lines.push(`${d.id}  ${brief(d.question, 96)}`);
+		return lines.join("\n") || "No open work.";
+	});
+	command(
+		"decisions",
+		"Show outstanding design questions",
+		({ state }) =>
+			pendingDecisions(state)
+				.map((d) =>
+					[
+						`${d.id}  ${d.work.join(" ")}`,
+						d.question,
+						d.options?.join(" / "),
+						d.recommendation && `Recommended · ${d.recommendation}`,
+					]
+						.filter(Boolean)
+						.join("\n"),
+				)
+				.join("\n\n") || "No pending decisions.",
+	);
+	command("answer", "Answer a grouped decision", async (factory, args) => {
+		const [id, ...words] = args.split(/\s+/);
+		const result = await answerDecision(factory, id, words.join(" "));
+		pi.sendMessage(
+			{
+				customType: "factory.answer",
+				content: `User answered ${id}. Continue affected work. ${JSON.stringify(result)}`,
+				display: false,
+			},
+			{ triggerTurn: !result.resumed.length || !!result.missed.length, deliverAs: "followUp" },
+		);
+		return `Answered ${id}`;
+	});
 	command("jobs", "List local task branches and verification", (factory) => listJobs(factory.state));
 	command("agents", "Show the delegation tree and individual model costs", (factory) => listAgents(factory.state));
 	command("artifacts", "List latest artifacts and stale dependencies", (factory) => artifactList(factory.state));
 	command("inspect", "Inspect a job, assignment or exact artifact version", (factory, id) =>
 		inspect(factory.state, LEAD, id || undefined),
 	);
-	command("message", "Answer a waiting assignment's question or steer a live one", async (factory, args) => {
+	command("message", "Steer a live assignment. Use /answer for pending decisions", async (factory, args) => {
 		const [id, ...words] = args.split(/\s+/);
 		if (!words.length) throw new Error("Usage: /message <id> <text>");
 		const outcome = await factory.message(LEAD, id, words.join(" "));
 		return outcome === "answered" ? `Answered ${id}` : "Steering queued.";
 	});
-	command("cancel", "Cancel a running assignment and its descendants", async (factory, id) => {
-		await factory.cancel(LEAD, id);
-		return `Stopped ${id}`;
+	command("cancel", "Cancel a work item, operation or assignment subtree", async (factory, id) => {
+		await cancelTarget(factory, LEAD, id);
+		return factory.state.operations.has(id) ? `Cancellation requested for ${id}` : `Stopped ${id}`;
 	});
 	command("prune", "Remove worktrees of committed jobs and settled assignments", async (factory, args, ctx) => {
 		if (args && args !== "--yes") throw new Error("Usage: /prune [--yes]");

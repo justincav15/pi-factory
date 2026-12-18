@@ -31,7 +31,67 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 	const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
 		fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 	const mode = process.env.FACTORY_TEST_CASE;
-	if (mode === "direct" || mode === "compact") {
+	if (mode === "live-edit") {
+		const step: FauxResponseFactory = (ctx) => {
+			const last = ctx.messages.at(-1);
+			const value = text(last);
+			if (hasMessage(ctx, '"assignment":', "Write sample")) {
+				if (last?.role === "toolResult")
+					return call("submit_result", { status: "completed", summary: "Sample ready" });
+				return call("write", { path: "sample.txt", content: "coordinated\n" });
+			}
+			if (value.includes("Start editing")) {
+				if (pi.getActiveTools().some((tool) => ["write", "edit", "bash"].includes(tool)))
+					return fauxAssistantMessage("Leaked tool");
+				return call("job", { action: "create", objective: "Live edit" });
+			}
+			if (last?.role === "toolResult" && last.toolName === "job" && value.includes('"branch"')) {
+				return call("delegate", {
+					work: JSON.parse(value).work,
+					assignments: [{ profile: "worker", objective: "Write sample", scope: ["sample.txt"] }],
+				});
+			}
+			if (value.includes("Factory update.")) {
+				const update = JSON.parse(value.slice(value.indexOf("{")));
+				const op = update.operations[0];
+				if (op?.action === "finish") return fauxAssistantMessage("Branch verified.");
+				if (op?.action === "accept") return call("job", { action: "finish", jobId: op.job, title: "Save sample" });
+				const run = update.results[0];
+				if (run?.patchRef)
+					return call("job", {
+						action: "accept",
+						jobId: run.job,
+						ids: [run.id],
+						command: "grep -qx coordinated sample.txt",
+					});
+				return fauxAssistantMessage(`Unexpected update ${value}`);
+			}
+			return fauxAssistantMessage("Work continues.");
+		};
+		faux.setResponses(Array.from({ length: 20 }, () => step));
+	} else if (mode === "live") {
+		const step: FauxResponseFactory = (ctx) => {
+			const last = ctx.messages.at(-1);
+			const value = text(last);
+			if (hasMessage(ctx, '"assignment":', "Palette scout")) {
+				if (last?.role === "toolResult")
+					return call("submit_result", { status: "completed", summary: `Applied ${value}` });
+				return call("ask", { question: "Change palette?" });
+			}
+			if (!getCurrentSystemPrompt(ctx.messages)?.includes("Factory lead."))
+				return fauxAssistantMessage("Compacted a waiting palette request.");
+			if (value.includes("Applied green")) return fauxAssistantMessage("Confirmed palette.");
+			if (value.includes("Factory update.") && value.includes("Change palette?")) {
+				return call("ask", { question: "Change palette?", ids: [/run-[\w-]+/.exec(value)?.[0] ?? ""] });
+			}
+			if (value.includes("Second request")) return fauxAssistantMessage("Independent answer.");
+			if (value.includes("Start scout"))
+				return call("delegate", { assignments: [{ profile: "scout", objective: "Palette scout" }], wait: true });
+			if (last?.role === "toolResult" && value.includes("decision-")) return fauxAssistantMessage("Please choose.");
+			return fauxAssistantMessage("Dispatched.");
+		};
+		faux.setResponses(Array.from({ length: 20 }, () => step));
+	} else if (mode === "direct" || mode === "compact") {
 		let checks = 0;
 		pi.events.on("factory:verification", () => checks++);
 		faux.setResponses([

@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { artifactRef, currentInputs, LEAD, openQuestion, patchDisposition, type Run, runStatus } from "./contracts.ts";
 import type { SessionState } from "./state.ts";
+import { blockers, decisionRefs, workVersion } from "./work.ts";
 
 export type RunSummary = ReturnType<typeof summarizeRun>;
 
@@ -82,6 +83,7 @@ export function summarizeRun(state: SessionState, run: Run) {
 		id: run.id,
 		parent: run.parent,
 		job: run.job,
+		work: run.work,
 		profile: run.assignment.profile,
 		model: run.profile.model,
 		objective: brief(run.assignment.objective, 140),
@@ -126,8 +128,23 @@ export function inspect(
 	actor: string,
 	key?: string,
 	trace = false,
-	filter?: "active" | "stale" | "patches" | "attention",
+	filter?: "active" | "stale" | "patches" | "attention" | "work" | "impact",
+	paths?: string[],
 ) {
+	if (actor === LEAD) {
+		if (filter === "impact") return impact(state, paths ?? [], key);
+		if (key) {
+			if (state.work.has(key)) return { ...state.item(key), ...workView(state, key)[0] };
+			if (state.decisions.has(key)) return state.decisions.get(key);
+			if (state.operations.has(key)) return state.operations.get(key);
+		}
+		if (filter === "work")
+			return {
+				work: workView(state),
+				decisions: pendingDecisions(state),
+				operations: [...state.operations.values()].filter((o) => !o.ended),
+			};
+	}
 	if (!key) {
 		const runs = actor === LEAD ? [...state.runs.values()] : state.children(actor);
 		const agents = runs.map((run) => summarizeRun(state, run));
@@ -151,6 +168,8 @@ export function inspect(
 		return {
 			active: state.activeJobId,
 			jobs: [...state.jobs.values()],
+			work: workView(state),
+			decisions: pendingDecisions(state),
 			agents,
 			artifacts: artifactList(state),
 		};
@@ -173,7 +192,7 @@ export function continuation(state: SessionState) {
 			!run.result ||
 			run.pending ||
 			(!run.delivered && run.parent === LEAD) ||
-			(run.job === state.activeJobId && run.candidate && !run.integrated && !run.rejection && run.parent === LEAD),
+			(run.candidate && !run.integrated && !run.rejection && run.parent === LEAD),
 	);
 	const plans = [...state.latest.values()].filter(
 		(artifact) => artifact.job === state.activeJobId && artifact.kind === "plan",
@@ -188,6 +207,13 @@ export function continuation(state: SessionState) {
 			commit: job.commit,
 			check: job.check?.evidence,
 		},
+		workCount: state.work.size,
+		work: workView(state).slice(0, 20),
+		decisionCount: pendingDecisions(state).length,
+		decisions: pendingDecisions(state)
+			.slice(0, 16)
+			.map((d) => [d.id, brief(d.question, 180)]),
+		operations: [...state.operations.values()].slice(-8).map((o) => [o.id, o.job, o.action, o.status]),
 		jobCount: state.jobs.size,
 		activeCount: live.length,
 		agents: live.slice(-16).map((run) => [run.id, run.assignment.profile, runStatus(run)]),
@@ -197,4 +223,85 @@ export function continuation(state: SessionState) {
 		planCount: plans.length,
 		plans: plans.slice(-8).map(artifactRef),
 	});
+}
+
+export function pendingDecisions(state: SessionState) {
+	return [...state.decisions.values()].filter((d) => !d.answer && !d.dismissed);
+}
+
+export function workView(state: SessionState, id?: string) {
+	const owners = Map.groupBy(state.children(LEAD), (run) => run.work);
+	const stale = new Map<string, boolean>();
+	return [...state.work.values()]
+		.filter((w) => (id ? w.id === id : w.status === "open" || w.status === "deferred"))
+		.map((w) => {
+			const runs = owners.get(w.id) ?? [];
+			const check = w.job ? state.job(w.job).check : undefined;
+			if (w.job && check && !stale.has(w.job)) stale.set(w.job, check.workVersion !== workVersion(state, w.job));
+			const live = runs.filter((r) => !r.result);
+			const blocked = blockers(state, w);
+			let phase: string = w.status;
+			if (w.status === "open") {
+				if (blocked.length) phase = "blocked";
+				else if (live.some((r) => runStatus(r) === "running")) phase = "running";
+				else if (live.length) phase = runStatus(live[0]);
+				else if (runs.some((r) => r.candidate && !r.rejection && !r.integrated)) phase = "review";
+				else phase = "ready";
+			}
+			return {
+				id: w.id,
+				job: w.job,
+				objective: brief(w.objective, 140),
+				request: w.request,
+				decisions: decisionRefs(state, w.id),
+				priority: w.priority,
+				after: w.after,
+				blocked,
+				phase,
+				owners: live.map((r) => r.id),
+				latest: runs.at(-1)?.id,
+				check: check?.evidence,
+				requirementsChanged: w.job ? stale.get(w.job) : undefined,
+			};
+		});
+}
+
+function impact(state: SessionState, paths: string[], key?: string) {
+	const matches = (scopes: string[]) =>
+		paths.some((p) => scopes.some((s) => s === p || s.startsWith(`${p}/`) || p.startsWith(`${s}/`)));
+	const runs = [...state.runs.values()].filter((r) => !r.result || (r.candidate && !r.rejection && !r.integrated));
+	const ref = key && state.work.has(key) ? state.item(key).request : key;
+	const uses = (inputs: string[]) => {
+		if (!ref) return false;
+		const remaining = new Set(inputs);
+		for (const input of remaining) {
+			if (input.split("@")[0] === ref.split("@")[0]) return true;
+			for (const other of state.artifact(input).inputs) remaining.add(other);
+		}
+		return false;
+	};
+	return {
+		runs: runs
+			.filter(
+				(r) =>
+					(r.work === key && !!key) ||
+					uses(currentInputs(r)) ||
+					(!paths.length && !key) ||
+					(paths.length &&
+						r.assignment.workspace === "edit" &&
+						(!r.assignment.scope || matches(r.assignment.scope) || matches(r.candidate?.paths ?? []))),
+			)
+			.map((r) => ({
+				id: r.id,
+				work: r.work,
+				job: r.job,
+				parent: r.parent,
+				scope: r.assignment.scope,
+				changed: r.candidate?.paths,
+				inputs: currentInputs(r),
+				status: runStatus(r),
+			})),
+		artifacts: [...state.latest.values()].filter((a) => uses(a.inputs)).map(artifactRef),
+		dependents: [...state.work.values()].filter((w) => key && w.after.includes(key)).map((w) => w.id),
+	};
 }

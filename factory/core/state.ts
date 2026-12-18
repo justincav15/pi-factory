@@ -8,10 +8,14 @@ import {
 	agentResult,
 	artifactRef,
 	type Change,
+	type Decision,
 	type Job,
 	LEAD,
 	newId,
+	type Operation,
 	type Run,
+	type WorkChange,
+	type WorkItem,
 } from "./contracts.ts";
 
 /** Recorded history in order: a state change, or the usage of one child inference. The host stores both. */
@@ -38,6 +42,7 @@ type RunUpdate = Partial<
 		| "phase"
 		| "queuedAt"
 		| "queueMs"
+		| "compactions"
 		| "trace"
 		| "check"
 		| "result"
@@ -58,6 +63,22 @@ export class SessionState {
 	private readonly artifactsByRef = new Map<ArtifactRef, Artifact>();
 	private readonly latestById = new Map<string, Artifact>();
 	private selectedJobId?: string;
+	private readonly items = new Map<string, WorkItem>();
+	private readonly choices = new Map<string, Decision>();
+	private readonly actions = new Map<string, Operation>();
+	readonly work: ReadonlyMap<string, WorkItem> = this.items;
+	readonly decisions: ReadonlyMap<string, Decision> = this.choices;
+	readonly operations: ReadonlyMap<string, Operation> = this.actions;
+
+	item(id: string) {
+		const item = this.items.get(id);
+		if (!item) throw new Error(`Unknown work item ${id}`);
+		return item;
+	}
+
+	save(change: WorkChange) {
+		this.record(change);
+	}
 
 	// Views can iterate these indexes. Writers must keep history and the other indexes in sync.
 	readonly jobs: ReadonlyMap<string, Job> = this.jobsById;
@@ -88,6 +109,20 @@ export class SessionState {
 			total.cost += entry.cost;
 			usage.set(entry.run, total);
 		}
+		// A commit entry can reach disk before the follow-up work records.
+		for (const item of this.items.values()) {
+			const job = item.job ? this.jobsById.get(item.job) : undefined;
+			if (item.status === "open" && job?.commit && job.check?.passed)
+				this.items.set(item.id, { ...item, status: "done", evidence: job.check.evidence });
+		}
+		for (const op of this.actions.values()) {
+			if (op.status === "queued" || op.status === "running")
+				this.actions.set(op.id, {
+					...op,
+					status: "interrupted",
+					summary: "Inspect the job and pending writes before retrying.",
+				});
+		}
 		for (const run of this.runs.values()) {
 			if (run.result) continue;
 			this.interruptRun(
@@ -110,6 +145,15 @@ export class SessionState {
 
 	private reduce(change: Change) {
 		switch (change.kind) {
+			case "work":
+				this.items.set(change.value.id, change.value);
+				break;
+			case "operation":
+				this.actions.set(change.value.id, change.value);
+				break;
+			case "decision":
+				this.choices.set(change.value.id, change.value);
+				break;
 			case "select":
 				this.selectedJobId = change.value;
 				break;
@@ -143,6 +187,14 @@ export class SessionState {
 		// Keep Pi history separate from the live objects returned to tool handlers.
 		this.append(structuredClone(change));
 		this.reduce(change);
+	}
+
+	bindWorkspace(id: string, cwd: string, base: string) {
+		const run = this.run(id);
+		if (run.base && run.base !== base) throw new Error("Assignment base changed.");
+		const next = { ...run, cwd, base };
+		if (run.cwd !== cwd || !run.base) this.record({ kind: "run", value: next });
+		return next;
 	}
 
 	startRun(run: Run) {

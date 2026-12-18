@@ -1,6 +1,8 @@
-// FIFO execution slots shared by every level of one live Factory.
+// Priority admission across the whole tree. Waiting parents and blocked requests consume no slots.
+
 import { LEAD } from "./contracts.ts";
 import type { SessionState } from "./state.ts";
+import { blockers } from "./work.ts";
 
 /**
  * Each live child moves through these phases on its Run record:
@@ -26,7 +28,7 @@ export class ChildSlots {
 
 	async enter(id: string, signal: AbortSignal) {
 		signal.throwIfAborted();
-		if (this.full) {
+		if (this.full || !this.eligible(id)) {
 			const { promise, resolve, reject } = Promise.withResolvers<void>();
 			const abort = () => {
 				this.queued.delete(id);
@@ -52,15 +54,52 @@ export class ChildSlots {
 			});
 	}
 
-	leave(id: string) {
-		if (!this.running.delete(id)) return;
-		const next = this.queued.entries().next().value;
-		if (next) {
-			const [child, resume] = next;
-			this.queued.delete(child);
-			this.running.add(child);
+	private eligible(id: string) {
+		const run = this.state.run(id);
+		if (!run.work) return true;
+		const item = this.state.item(run.work);
+		// A delegated question can require the parent to run before the work becomes unblocked.
+		return (
+			item.status === "open" &&
+			item.after.every((key) => this.state.item(key).status === "done") &&
+			(run.parent !== LEAD || !blockers(this.state, item).length)
+		);
+	}
+
+	private score(id: string, now: number) {
+		const run = this.state.run(id);
+		const item = run.work && this.state.item(run.work);
+		const boost = item && [...this.state.work.values()].some((w) => w.status === "open" && w.after.includes(item.id));
+		return (
+			(item ? { low: 0, normal: 2, urgent: 4 }[item.priority] : 2) +
+			(boost ? 1 : 0) +
+			Math.floor((now - (run.queuedAt ?? now)) / 30000)
+		);
+	}
+
+	schedule() {
+		const now = Date.now();
+		while (!this.full && this.queued.size) {
+			let best: string | undefined;
+			let score = -Infinity;
+			for (const id of this.queued.keys()) {
+				if (!this.eligible(id)) continue;
+				const value = this.score(id, now);
+				if (value > score) {
+					score = value;
+					best = id;
+				}
+			}
+			if (!best) return;
+			const resume = this.queued.get(best)!;
+			this.queued.delete(best);
+			this.running.add(best);
 			resume();
 		}
+	}
+
+	leave(id: string) {
+		if (this.running.delete(id)) this.schedule();
 	}
 
 	// Waiting parents must never hold the last slot their children need.

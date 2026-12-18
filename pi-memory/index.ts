@@ -4,7 +4,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil
 import { prepareEpisode, type Turn } from "./src/capture.ts";
 import { command, parseChatArgs } from "./src/commands.ts";
 import type { Host } from "./src/host.ts";
-import { connectFactory } from "./src/pi/factory.ts";
+import { connectFactory, type LiveChat } from "./src/pi/factory.ts";
 import { createHost, runWorker } from "./src/pi/runtime.ts";
 import { piWorker } from "./src/pi/scheduler.ts";
 import { type Lookup, memoryTools, toolNames } from "./src/pi/tools.ts";
@@ -22,6 +22,7 @@ export default function memoryExtension(pi: ExtensionAPI) {
 		if (typeof acknowledge === "function") acknowledge();
 	});
 	let host: Host | undefined;
+	let live: LiveChat | undefined;
 	// The lookup scope and pending evidence expire together at the end of a turn.
 	let active: { turn: Turn; lookup: Lookup } | undefined;
 	let hiddenTools: string[] = [];
@@ -31,6 +32,7 @@ export default function memoryExtension(pi: ExtensionAPI) {
 	}
 
 	function closeChat() {
+		live = undefined;
 		active = undefined;
 		host?.store.close();
 		host = undefined;
@@ -39,6 +41,8 @@ export default function memoryExtension(pi: ExtensionAPI) {
 	function syncTools(ctx: ExtensionContext) {
 		const tools = pi.getActiveTools();
 		const on = enabled();
+		const file = ctx.sessionManager.getSessionFile();
+		live = host && on && file ? { host, file, cwd: ctx.cwd } : undefined;
 		// Restore only tools this extension hid. Preserve Pi's --tools selection.
 		if (on && hiddenTools.length) {
 			pi.setActiveTools([...new Set([...tools, ...hiddenTools])]);
@@ -62,7 +66,11 @@ export default function memoryExtension(pi: ExtensionAPI) {
 		description: "Process due memory batches in a temporary worker session.",
 	});
 	for (const tool of memoryTools(() => (active && enabled() ? active.lookup : undefined))) pi.registerTool(tool);
-	connectFactory(pi.events, () => (host && active && enabled() ? { host, turn: active.turn } : undefined));
+	connectFactory(
+		pi.events,
+		() => (host && active && enabled() ? { host, turn: active.turn } : undefined),
+		() => (live && enabled() ? live : undefined),
+	);
 
 	pi.on("session_start", async (event, ctx) => {
 		closeChat();

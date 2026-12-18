@@ -1,11 +1,12 @@
 // Exercise the pinned launcher and terminal modes in an isolated home.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
-import { type Change, FACTORY_ENTRY } from "../core/contracts.ts";
+import { type Change, FACTORY_ENTRY, WORK_ENTRY } from "../core/contracts.ts";
 import type { FactoryReport } from "../core/report.ts";
 import { REPORT_ENTRY } from "../pi/report.ts";
 import { git, head } from "../workspace/git.ts";
@@ -27,6 +28,7 @@ async function setup(t: TestContext) {
 			profiles: {
 				lead: { model: "faux/faux-1", thinking: "off" },
 				scout: { model: "faux/faux-1", thinking: "off" },
+				worker: { model: "faux/faux-1", thinking: "off" },
 			},
 		}),
 	);
@@ -70,7 +72,7 @@ async function setup(t: TestContext) {
 					},
 			);
 	}
-	return { cwd, invoke, json };
+	return { cwd, invoke, json, agentDir, dir };
 }
 
 test("launcher honors agent-dir, routes real Pi writes into a task worktree, emits clean JSON and resumes", async (t) => {
@@ -162,4 +164,146 @@ test("missing optional memory commands stop before launching a chat", async (t) 
 		assert.match(result.stderr, /Pi Memory is unavailable/);
 		assert.doesNotMatch(result.stderr + result.stdout, /private example/);
 	}
+});
+
+function rpc({ cwd, dir, agentDir }: Awaited<ReturnType<typeof setup>>, mode: string, ...flags: string[]) {
+	const child = spawn(
+		resolve(import.meta.dirname, "../../bin/pi-factory"),
+		[
+			"--agent-dir",
+			agentDir,
+			"--offline",
+			"--no-skills",
+			"-e",
+			join(import.meta.dirname, "provider.ts"),
+			"--mode",
+			"rpc",
+			...flags,
+		],
+		{ cwd, env: { PATH: process.env.PATH, HOME: dir, FACTORY_TEST_CASE: mode } },
+	);
+	const stderr: string[] = [];
+	child.stderr.on("data", (data) => stderr.push(String(data)));
+	const prompt = (message: string) =>
+		child.stdin.write(`${JSON.stringify({ type: "prompt", message, streamingBehavior: "followUp" })}\n`);
+	const timer = setTimeout(() => child.kill(), 15000);
+	async function* events() {
+		try {
+			for await (const line of createInterface({ input: child.stdout })) {
+				const event = JSON.parse(line);
+				if (event.type === "response" && !event.success) assert.fail(event.error);
+				if (event.type === "tool_execution_end" && event.isError) assert.fail(JSON.stringify(event.result));
+				yield event;
+			}
+		} finally {
+			clearTimeout(timer);
+			child.stdin.end();
+			child.kill();
+		}
+	}
+	return {
+		events: events(),
+		prompt,
+		stderr,
+		command: (type: string) => child.stdin.write(`${JSON.stringify({ type })}\n`),
+	};
+}
+
+test("RPC settles with a live scout, compacts, handles unrelated input and resumes a grouped decision", {
+	timeout: 30000,
+}, async (t) => {
+	const project = await setup(t);
+	writeFileSync(join(project.agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 32 } }));
+	const { events, prompt, stderr, command } = rpc(project, "live");
+	const replies: string[] = [];
+	let decision: string | undefined;
+	let delivered = false;
+	let phase = 0;
+	prompt("Start scout");
+	for await (const event of events) {
+		if (event.type === "entry_appended") {
+			const entry = event.entry;
+			if (entry.customType === WORK_ENTRY && entry.data.kind === "decision") decision = entry.data.value.id;
+			if (entry.customType === FACTORY_ENTRY && entry.data.kind === "run" && entry.data.value.delivered)
+				delivered = true;
+		}
+		if (event.type === "message_end" && event.message.role === "assistant") {
+			for (const part of event.message.content) if (part.type === "text") replies.push(part.text);
+		}
+		if (event.type === "response" && event.command === "compact") command("get_entries");
+		if (event.type === "response" && event.command === "get_entries") {
+			assert.ok(
+				event.data.entries.some(
+					(e: { customType?: string; content?: string }) =>
+						e.customType === "factory.state" && e.content?.includes(decision!),
+				),
+			);
+			prompt("Second request");
+		}
+		if (event.type !== "agent_settled") continue;
+		if (phase === 0 && replies.includes("Please choose.")) {
+			assert.ok(decision);
+			assert.equal(delivered, false);
+			phase++;
+			command("compact");
+		} else if (phase === 1 && replies.includes("Independent answer.")) {
+			assert.equal(delivered, false);
+			phase++;
+			prompt(`/answer ${decision} green`);
+		} else if (phase === 2 && replies.includes("Confirmed palette.")) {
+			phase++;
+			break;
+		}
+	}
+	assert.equal(phase, 3, JSON.stringify({ replies, decision, delivered, stderr }));
+	assert.equal(delivered, true);
+	assert.equal(replies.filter((text) => text === "Please choose.").length, 1);
+});
+
+test("a live RPC worker commits a verified branch and background operations wake the lead", {
+	timeout: 30000,
+}, async (t) => {
+	const project = await setup(t);
+	const { events, prompt, stderr } = rpc(project, "live-edit");
+	let report: FactoryReport | undefined;
+	let confirmed = false;
+	const actions: string[] = [];
+	prompt("Start editing");
+	for await (const event of events) {
+		if (event.type === "entry_appended") {
+			const entry = event.entry;
+			if (entry.customType === WORK_ENTRY && entry.data.kind === "operation" && entry.data.value.ended) {
+				assert.equal(entry.data.value.status, "completed", entry.data.value.summary);
+				actions.push(entry.data.value.action);
+			}
+			if (entry.customType === REPORT_ENTRY) report = entry.data;
+		}
+		if (event.type === "message_end" && event.message.role === "assistant") {
+			for (const part of event.message.content) {
+				if (part.text === "Branch verified.") confirmed = true;
+				if (part.text === "Leaked tool" || part.text?.startsWith("Unexpected update")) assert.fail(part.text);
+			}
+		}
+		if (confirmed && report) break;
+	}
+	assert.ok(report?.job?.commit, stderr.join(""));
+	assert.ok(confirmed);
+	assert.deepEqual(actions, ["accept", "finish"]);
+	assert.equal(report.verifiedOutcomes, 1);
+	assert.equal(report.sharedLead, true);
+	assert.equal(report.agents.length, 1);
+	assert.equal(await git(project.cwd, ["show", `${report.job.commit}:sample.txt`]), "coordinated");
+	assert.equal(existsSync(join(project.cwd, "sample.txt")), false);
+});
+
+test("RPC foreground flag retains drain-before-settle semantics", { timeout: 30000 }, async (t) => {
+	const { events, prompt } = rpc(await setup(t), "delegate", "--factory-foreground");
+	let reply = "";
+	prompt("Start");
+	for await (const event of events) {
+		if (event.type === "message_end" && event.message.role === "assistant")
+			reply = event.message.content.at(-1)?.text;
+		if (event.type === "agent_settled") break;
+	}
+	assert.equal(reply, "Collected scout reply.");
 });

@@ -4,4 +4,4 @@ thinking: high
 tools: [read, grep, find, ls, edit, write, bash]
 capabilities: [delegate, edit, verify]
 ---
-Own this domain. Resolve its design questions, delegate independent implementation to workers and return one coherent result.
+Own this domain and resolve its design questions. For read-only planning, investigate uncertainties and publish a concise kickoff when another agent will implement it. For implementation, coordinate independent edits and return one coherent result.

@@ -22,6 +22,7 @@ import * as git from "../workspace/git.ts";
 import { outsideScope } from "../workspace/scope.ts";
 import { assignmentPrompt, childInstructions, projectMessages, type ResultSubmission, resultTool } from "./context.ts";
 import { prompt as text } from "./prompts.ts";
+import { researchTool } from "./research.ts";
 import { buildTools } from "./tools.ts";
 
 export function childRunner(
@@ -30,6 +31,7 @@ export function childRunner(
 	trusted: boolean,
 	usage: (record: UsageRecord) => void,
 	events?: EventBus,
+	compaction?: ReturnType<SettingsManager["getSettings"]>["compaction"],
 ): FactoryHost["execute"] {
 	let shared: Promise<ModelRuntime> | undefined;
 	return async (factory, run, control) => {
@@ -52,11 +54,18 @@ export function childRunner(
 		}
 		const submission = resultTool();
 		const customTools = [...buildTools(() => factory, run.id, run.profile), submission.tool];
-		const instructions = childInstructions(run, factory.profiles);
+		const research = researchTool(factory, run, trusted);
+		if (research) customTools.push(research);
+		const instructions = childInstructions(
+			run,
+			factory.profiles,
+			trusted ? Object.keys(factory.config.researchSources ?? {}) : [],
+		);
 		const extra: (string | (() => string))[] = [];
 		// Allow explicit, bounded contributions without initializing the parent's extensions in a child.
 		if (trusted)
 			events?.emit("factory:child", {
+				live: factory.host.live,
 				objective: run.assignment.objective,
 				scope: run.assignment.scope ?? [],
 				add(tools: ToolDefinition[], text: string | (() => string)) {
@@ -66,7 +75,7 @@ export function childRunner(
 			});
 		const sessionManager = SessionManager.create(run.cwd, join(factory.state.directory, "traces", run.id));
 		// Pi's default retries absorb rate limits during wide fan-out before a failure reaches the parent.
-		const settingsManager = SettingsManager.inMemory();
+		const settingsManager = SettingsManager.inMemory(compaction ? { compaction } : {});
 		const { session, modelFallbackMessage } = await createAgentSession({
 			cwd: run.cwd,
 			agentDir,
@@ -76,7 +85,7 @@ export function childRunner(
 			sessionManager,
 			tools: customTools.map((tool) => tool.name),
 			customTools,
-			resourceLoader: await resources(run, agentDir, settingsManager, trusted, instructions, extra),
+			resourceLoader: await resources(factory, run, agentDir, settingsManager, trusted, instructions, extra),
 			settingsManager,
 		});
 		const abort = () => {
@@ -182,14 +191,17 @@ function recordUsage(session: AgentSession, factory: Factory, run: Run, record: 
 	session.subscribe((event) => {
 		if (event.type === "message_end" && event.message.role === "assistant")
 			account(event.message.usage, event.message.provider, event.message.model);
-		if (event.type === "compaction_end" && event.result?.usage && session.model)
-			account(event.result.usage, session.model.provider, session.model.id);
+		if (event.type === "compaction_end" && event.result) {
+			factory.state.updateRun(run.id, { compactions: (factory.state.run(run.id).compactions ?? 0) + 1 });
+			if (event.result.usage && session.model) account(event.result.usage, session.model.provider, session.model.id);
+		}
 	});
 }
 
 // Loading the user's extensions here would start another root factory inside every child.
 // In-memory settings keep package resolution from installing anything for a child.
 async function resources(
+	factory: Factory,
 	run: Run,
 	agentDir: string,
 	settingsManager: SettingsManager,
@@ -225,8 +237,19 @@ async function resources(
 								messages: [{ ...head, sections: { ...head.sections, factory_context: primary } }, ...rest],
 							};
 					});
-				// Children are short and bounded. A wide window avoids re-reading files a worker is still editing.
-				api.on("context", (event) => ({ messages: projectMessages(event.messages, 8) }));
+				api.on("session_compact", () => {
+					const current = factory.state.run(run.id);
+					const children = factory.state
+						.children(run.id)
+						.filter((r) => !r.delivered)
+						.map((r) => r.id);
+					api.sendMessage({
+						customType: "factory.assignment",
+						display: false,
+						content: `Resume the current assignment. Outstanding children ${JSON.stringify(children)}. ${assignmentPrompt(factory.state, current)}`,
+					});
+				});
+				api.on("context", (event) => ({ messages: projectMessages(event.messages) }));
 			},
 		],
 		agentsFilesOverride: () => ({ agentsFiles }),

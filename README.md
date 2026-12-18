@@ -2,7 +2,7 @@
 
 [Pi](https://github.com/earendil-works/pi) runs with two extensions pinned in this checkout.
 
-- **[Factory](factory/README.md)** lets a lead plan substantial jobs, delegate parallel edits to configured workers, revise decisions and commit a verified local task branch.
+- **[Factory](factory/README.md)** keeps a live lead available while agents plan, implement and verify local task branches. Send another request in the same chat. Use `/work` and `/decisions` to see what needs attention.
 - **[Pi Memory](pi-memory/README.md)** learns from enabled chats, recalls essential evidence and keeps conditional advice available for lookup.
 
 Pi itself comes from npm at the exact version in `package.json`. Nothing here imports Pi source, so upgrading Pi means bumping that version.

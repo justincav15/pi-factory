@@ -36,9 +36,9 @@ export function prepareEpisode(
 	}
 	const userText = questions.join("\n").slice(-1600);
 	const text = ["User", userText, "Response", responses.join("\n").slice(-1600)].join("\n");
-	const key = createHash("sha256").update(session).update("/").update(first.id).digest("hex").slice(0, 24);
+
 	return {
-		id: `episode/${key}`,
+		id: episodeId(session, first.id),
 		session,
 		file,
 		cwd,
@@ -115,4 +115,32 @@ function testCommand(command: string) {
 		/^[\w.:/@=-]+(?: [\w.:/@=-]+)*$/.test(command) &&
 		testRunners.some((pattern) => pattern.test(command))
 	);
+}
+
+function episodeId(session: string, entry: string) {
+	const key = createHash("sha256").update(session).update("/").update(entry).digest("hex").slice(0, 24);
+	return `episode/${key}`;
+}
+
+// Background checks have their own journal range. A concurrent chat turn is never evidence for the check.
+export function verificationEpisode(
+	check: Check,
+	entry: string,
+	session: string,
+	file: string,
+	cwd: string,
+): Episode | undefined {
+	if (!safeToStore(check.command)) return;
+	return {
+		id: episodeId(session, `verification/${entry}`),
+		session,
+		file,
+		cwd,
+		first: entry,
+		last: entry,
+		timestamp: Date.now(),
+		text: `Factory verification for job ${check.attempt}`,
+		checks: [check],
+		used: [],
+	};
 }

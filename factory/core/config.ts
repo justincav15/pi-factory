@@ -23,6 +23,8 @@ export type Profiles = Record<string, AgentProfile>;
 export interface FactoryConfig {
 	profiles: Profiles;
 	maxConcurrentChildren?: number;
+	/** User-approved HTTPS search endpoints for trusted read-only scouts. */
+	researchSources?: Record<string, string>;
 	/** A verification command that runs longer is killed and fails. */
 	verifyTimeoutMinutes: number;
 	/** Exact commands keyed by canonical original checkout root, never loaded from the project. */
@@ -66,13 +68,42 @@ export function loadConfig(dir: string): FactoryConfig {
 	const input: unknown = JSON.parse(readFileSync(path, "utf8"));
 	if (!isRecord(input)) throw new Error(`${path} must contain an object.`);
 	for (const field of Object.keys(input)) {
-		if (!["profiles", "shared", "maxConcurrentChildren", "requiredChecks", "verifyTimeoutMinutes"].includes(field))
+		if (
+			![
+				"profiles",
+				"shared",
+				"maxConcurrentChildren",
+				"researchSources",
+				"requiredChecks",
+				"verifyTimeoutMinutes",
+			].includes(field)
+		)
 			throw new Error(`Unknown field ${field} in ${path}`);
 	}
 	if (input.maxConcurrentChildren !== undefined)
 		config.maxConcurrentChildren = positiveInteger(path, "maxConcurrentChildren", input.maxConcurrentChildren);
 	if (input.verifyTimeoutMinutes !== undefined)
 		config.verifyTimeoutMinutes = positiveInteger(path, "verifyTimeoutMinutes", input.verifyTimeoutMinutes);
+	if (input.researchSources !== undefined) {
+		const sources = input.researchSources;
+		if (!isRecord(sources)) throw new Error(`${path} researchSources must be an object.`);
+		config.researchSources = {};
+		for (const [name, template] of Object.entries(sources)) {
+			if (!/^[A-Za-z][\w-]*$/.test(name) || typeof template !== "string")
+				throw new Error("Invalid research source.");
+			const url = new URL(template);
+			if (
+				url.protocol !== "https:" ||
+				url.username ||
+				url.password ||
+				url.hash ||
+				template.split("{query}").length !== 2 ||
+				![...url.searchParams.values()].includes("{query}")
+			)
+				throw new Error(`Use an HTTPS search endpoint with one {query} parameter for ${name}.`);
+			config.researchSources[name] = template;
+		}
+	}
 	if (input.requiredChecks !== undefined) {
 		if (!isRecord(input.requiredChecks)) throw new Error(`${path} requiredChecks must be an object.`);
 		config.requiredChecks = {};

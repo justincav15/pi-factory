@@ -11,7 +11,8 @@ pi-factory → launch.mjs → index.ts → pi/session.ts → pi/journal.ts → c
                             │
                         pi/tools.ts
                             ├── delegate, await_results, ask, message, cancel → core/factory.ts
-                            ├── job → pi/job-tool.ts → core/jobs.ts
+                            ├── work → core/work.ts → requests, decisions and dependencies
+                            ├── job → pi/job-tool.ts → core/operations.ts → core/jobs.ts
                             └── inspect → core/views.ts
 
 core/factory.ts → core/assignments.ts → validated inputs, scope and workspace
@@ -19,9 +20,31 @@ core/factory.ts → core/assignments.ts → validated inputs, scope and workspac
                 → pi/child-session.ts via FactoryHost.execute → child Pi session
 core/jobs.ts    → workspace/patches.ts and workspace/git.ts → local worktree
 core/state.ts   → journal entries (pi/journal.ts maps Pi session entries) and artifact files
+pi/session.ts   → pi/notifications.ts → one Pi follow-up for a batch of actionable changes
 ```
 
 The root and each domain lead use the same tools and job operations. [core/permissions.ts](core/permissions.ts) decides which ones each actor may use. A worker still runs a normal Pi session, with fewer tools and a smaller prompt.
+
+## Live coordination
+
+The unit of ownership is one selected Pi branch. A **work item** identifies a requested outcome across revisions and retries. A **job** owns the local integration branch. Several items can share one job. A **run** is one attempt with a fixed parent, optional work and job IDs, permissions and input pins. A **decision** links affected items to exact waiting question IDs. An **operation** is a queued job action with an independent cancellation signal.
+
+| Choice left to the agent | Invariant enforced by Factory |
+| --- | --- |
+| Amend, split, prioritize or defer | Stable work IDs, acyclic dependencies and immutable request revisions |
+| Investigate directly, send scouts, seek a review or use a fresh execution lead | Separate child sessions, narrow capabilities, explicit artifact grants and fixed write scopes |
+| Decide locally or escalate a group of questions | Steering is distinct from answering. A reply must still match the waiting question. An open decision blocks affected admission and finish. |
+| Choose which edits to combine and when to verify | Job-targeted operations run serially per branch. Acceptance checks the patch and scope. A commit requires a matching verification tree and current requests and answers. |
+
+The chat is available between lead turns. In TUI and RPC, the root returns after dispatch. Only children use blocking collection. [notifications.ts](pi/notifications.ts) holds events during a lead turn and batches direct results, unresolved direct questions and terminal operations for 75 ms once idle. It rechecks whether the lead already collected a result, answered a question or forwarded it to the user. Pi gets a hidden follow-up that can wake an idle lead. Delivery of the custom message marks its completed runs collected. Status rendering, queue changes and usage receipts never initiate inference. The foreground flag, print and JSON retain the root settlement hook.
+
+[work.ts](core/work.ts) keeps original requests and subsequent amendments available as exact artifacts. It grants amendments to live owners and reports races with completion. Answers produce decision artifacts, resume waiting children and reach the next fresh assignment. Descendants inherit work ownership. Their direct parent chooses which additional evidence to pass down. The impact view matches changed paths, declared scopes and transitive input revisions. It is advisory. Git validates actual patches.
+
+[scheduling.ts](core/scheduling.ts) admits eligible runs from one pool. Low, normal and urgent start at 0, 2 and 4 points. A prerequisite gets one extra point, and every 30 seconds waiting adds a point. Ties retain queue order. Questions and result waits release slots. A steering message wakes a waiting owner. Live edits allocate a worktree only after admission and share a snapshot per batch. A dependency orders work. To share code, use a common job, an explicit base or an evidence reference.
+
+[operations.ts](core/operations.ts) captures the job and a digest of its requests and decisions before queueing. Each job has its own promise chain. A superseded operation or a failed predecessor stops already queued successors. New actions can follow an inspected failure. Verification also compares the digest after the command. A short commit guard protects the final transition. Changing the selected job cannot retarget in-flight work. The existing pending-write protocol handles interrupted patch application.
+
+On session shutdown Factory cancels its tasks and waits for cleanup. On replay the reducer reconstructs state without invoking a provider or resubmitting a command. Unfinished operations and runs appear as interrupted. An unanswered decision stays pending. A later answer remains available to a replacement even when the original session is gone. Pi tree navigation is blocked while live tasks own workspaces.
 
 ## Host boundary
 
@@ -35,9 +58,9 @@ The root and each domain lead use the same tools and job operations. [core/permi
 | What can a model ask for? | [pi/tools.ts](pi/tools.ts) registers the tools and asks the user for the root. [pi/job-tool.ts](pi/job-tool.ts) derives the allowed fields and help from `jobRules`, then dispatches the action. |
 | What does a role permit? | [roles/](roles/) defines the built-in profiles, one markdown file each. [core/config.ts](core/config.ts) loads them, user overrides and shared paths. [core/permissions.ts](core/permissions.ts) narrows capabilities for the workspace and lists allowed actions. [pi/workspace-tools.ts](pi/workspace-tools.ts) routes file and shell calls. |
 | Which fields are saved or passed to a child? | [core/contracts.ts](core/contracts.ts) defines the assignment schema, job, run, result, artifact and session entry types. |
-| How does an assignment start, finish or stop? | [core/assignments.ts](core/assignments.ts) resolves inputs, scope, profile and worktree. [core/scheduling.ts](core/scheduling.ts) manages FIFO execution slots. [core/factory.ts](core/factory.ts) owns live tasks, parent relationships, collection, questions, steering and cancellation. |
+| How does an assignment start, finish or stop? | [core/assignments.ts](core/assignments.ts) resolves inputs, scope, profile and worktree. [core/scheduling.ts](core/scheduling.ts) manages priority and aging across execution slots. [core/factory.ts](core/factory.ts) owns live tasks, parent relationships, collection, questions, steering and cancellation. |
 | Where do model calls happen? | [pi/child-session.ts](pi/child-session.ts) starts a Pi SDK session per child with Pi's public `DefaultResourceLoader`, selects its model, records usage, settles questions and results, and returns a missing result or out-of-scope edits to the child for repair. Pi runs the root conversation. |
-| Where do I change instructions or context size? | Role instructions are in [roles/](roles/). Shared prompt text and follow-ups are `## key` sections in [prompts/](prompts/), read by [pi/prompts.ts](pi/prompts.ts) with `{name}` placeholders. [pi/context.ts](pi/context.ts) selects sections for each role and workspace, shortens earlier tool output and defines the `submit_result` tool that ends a child's turn. [core/views.ts](core/views.ts) prepares summaries, inspection results and continuation data. |
+| Where do I change instructions or context size? | Role instructions are in [roles/](roles/). Shared prompt text and follow-ups are `## key` sections in [prompts/](prompts/), read by [pi/prompts.ts](pi/prompts.ts) with `{name}` placeholders. [pi/context.ts](pi/context.ts) selects sections for each role and workspace, projects stable previews of routine output and defines the `submit_result` tool that ends a child's turn. [core/views.ts](core/views.ts) prepares summaries, inspection results and continuation data. |
 | What makes work eligible for a commit? | [core/jobs.ts](core/jobs.ts) creates and reopens jobs, publishes snapshots, accepts or rejects candidates, verifies and finishes. |
 | When are worktrees removed? | `releaseWorktree` in [workspace/git.ts](workspace/git.ts) removes a child's worktree once its patch is accepted or it changed nothing. [core/cleanup.ts](core/cleanup.ts) plans and applies the operator's `/prune`. `Factory.workspaceFor` restores a committed job's worktree from its branch on demand. |
 | How are files protected and patches applied? | [workspace/scope.ts](workspace/scope.ts) checks paths. [pi/workspace-tools.ts](pi/workspace-tools.ts) passes Pi's write and edit tools file operations that check the exact resolved target before writing. [workspace/git.ts](workspace/git.ts) manages worktrees, shared links, private indexes and commits. Every Git call is asynchronous because the lead and all children share one process. [workspace/patches.ts](workspace/patches.ts) captures, checks and applies diffs. |
@@ -58,9 +81,9 @@ For example, a default worker has `edit` and `verify`. Its `job` tool offers `pu
 Suppose a user asks for a pagination fix. A **job** owns the task branch and its worktree. An **assignment** describes what to do. A **run** is one execution of that assignment. The root actor is the constant `LEAD`. Every child, including a domain lead, acts under its own run ID. Choosing a profile changes its capabilities and instructions. It does not change its parent.
 
 1. **Create the job.** The `job` tool calls `jobs.create`. It branches from committed `HEAD` by default, stores the original requirements as an artifact and selects the job. Root reads now use the job worktree.
-2. **Decide whether to review.** The lead can publish a plan and give a reviewer its exact revision, such as `a-123@1`. When a new revision appears, the earlier review keeps its original input and is marked stale. A direct fix can skip review and delegation.
+2. **Decide whether to review.** The lead can publish a plan and give a reviewer its exact revision, such as `a-123@1`. When a new revision appears, the earlier review keeps its original input and is marked stale. A small live fix may use a single worker without a separate review.
 3. **Delegate the edits.** `Factory.dispatch` prepares up to four assignments concurrently. `assignmentBatch` pins the parent job, validates shared references once, narrows inherited scope and memoizes one snapshot for editable children. Snapshot reviews of a specific tree use a separate base per tree. A launch failure preserves its index in the response. Each successful child has its own run ID. The operator sets the child models in `factory.json`. Both the schema and `resolveProfile` exclude per-assignment model overrides and the root profile is reserved.
-4. **Answer questions and collect evidence.** `childRunner` sends a fresh assignment. `Factory.ask` wakes the direct parent. `collect` returns questions early. While a child waits on either operation, `ChildSlots` releases its slot and reacquires it before execution resumes. `message` can answer or steer, and a direct parent can grant accessible input revisions. `currentInputs` overlays these pins on the initial assignment. Reports and patches use the current pins, while prior artifacts keep their original dependencies. `settle` returns missed results through `promptUntilSettled` or the root’s `agent_before_settle` hook. A question ignored twice gets a fallback answer.
+4. **Answer questions and collect evidence.** `childRunner` sends a fresh assignment. `Factory.ask` wakes the direct parent. `collect` returns questions early. While a child waits on either operation, `ChildSlots` releases its slot and reacquires it before execution resumes. `message` can answer or steer, and a direct parent can grant accessible input revisions. `currentInputs` overlays these pins on the initial assignment. Reports and patches use the current pins, while prior artifacts keep their original dependencies. `settle` returns missed results through `promptUntilSettled` or the root’s `agent_before_settle` hook. In live mode a repeatedly ignored question escalates to the next parent. Only foreground mode supplies a fallback.
 5. **Decide on the patch.** `jobs.reject` records a reason and retains the worktree. A new assignment can link back with `reassigns` to a direct child in the same job. The link is for reporting only. `jobs.acceptAll` stops on the first error. `acceptAndVerify` runs one combined command only after a full batch succeeds. `jobs.accept` checks direct parentage, job, scope and artifact digest. `prepareIntegration` rejects overlapping paths and tests the patch using a private Git index. The parent records the intended trees, applies the same bytes and records the resulting tree. A domain lead combines its own children's work this way before offering one candidate to its parent.
 6. **Verify and finish.** `Factory.withVerification` reserves the job or child before the first asynchronous Git call. `jobs.verify` clears the previous pass and keeps that reservation until it records the new evidence. It records the command, output and Git tree. Success requires a zero exit and unchanged tree. `jobs.finish` checks the exact configured command for the original repository root when present, checks for live children and pending writes, then `commitVerifiedTree` checks the tree again before and after a local commit. A child's passing check applies only to that child's tree.
 
@@ -73,7 +96,7 @@ The three workspace modes share the same execution loop. A `read` child uses its
 | Location | Contents and lifetime |
 | --- | --- |
 | `Factory.tasks` | In-process promises, abort controllers, steering callbacks and pending answers. These disappear when the session ends. Recorded questions stay on the run. |
-| Selected Pi session branch | `factory.v1` changes replace individual job, run, artifact or selection records. Pi usage entries identify the run in `note`. Replay marks unfinished runs interrupted. |
+| Selected Pi session branch | `factory.v1` changes replace individual job, run, artifact or selection records. `factory.work.v1` changes replace work, decision or operation records. Pi usage entries identify the run in `note`. Replay marks unfinished runs and queued commands interrupted. |
 | `<agent-dir>/factory/<session-id>/artifacts/` | Exact plans, patches, reports and verification output. A public reference is `id@revision`. The stored `Artifact.reference` and `Candidate.patch` fields are file paths. |
 | `<agent-dir>/factory/<session-id>/traces/<run-id>/` | Child Pi sessions. Use `inspect` with the run ID and `trace: true` to investigate a response. |
 | `<agent-dir>/factory/<session-id>/worktrees/` | Branch worktrees named by job ID and private worktrees named by run ID, each with symlinks to the configured `shared` paths. Pi history navigation leaves these files in place. `/prune` removes settled ones. A committed job's worktree is a cache of its branch. |
@@ -94,7 +117,7 @@ Keep durable format changes in `Change` and test both live updates and replay. F
 
 The live session change callback in [pi/session.ts](pi/session.ts) queues newly finished job IDs. Reopening a job removes it from the queue. Pi's `agent_settled` event triggers the report after the final reply has been recorded. Session replay never queues a report.
 
-`reportFor` in [pi/report.ts](pi/report.ts) measures the lead from the current Pi branch, then `buildReport` combines that with the latest run records. Selection events determine which job gets a lead response. A successful create, select or reopen request belongs to the destination job. After a commit, the lead's final response still counts. A later user turn starts outside that finished job until it is explicitly selected or reopened. The session view includes work outside jobs.
+`reportFor` in [pi/report.ts](pi/report.ts) measures the lead from the current Pi branch, then `buildReport` combines that with the latest run records. Tracked live jobs include child runs from prior unbound planning by joining work IDs. Shared lead costs appear once in the session report. In foreground mode, selection events determine which job gets a lead response. A successful create, select or reopen request belongs to the destination job. After a commit, the lead's final response still counts. A later user turn starts outside that finished job until it is explicitly selected or reopened. The session view includes work outside jobs.
 
 The journal tracks queued, running and waiting phases. Replay derives peak concurrent execution, unique failed checks and lead turns after the first direct dispatch. A batch contributes the time until its final successful launch. Queue totals sum time spent waiting for slots, including reacquisition. Older journals omit these optional fields, so old timing and peak values can be incomplete.
 
@@ -119,8 +142,16 @@ Factory uses only Pi's public exports, so it runs against the pinned npm release
 | [permissions.test.ts](test/permissions.test.ts) | Model defaults, profile overrides, workspace restrictions, tool schemas and instructions |
 | [state.test.ts](test/state.test.ts) | Session replay, usage totals, report storage and interrupted writes |
 | [command.test.ts](test/command.test.ts) | Verification output, exit codes, abort and process-group timeout |
+| [work.test.ts](test/work.test.ts) | Live intake, priority, blocked edits, amendments, grouped questions, interrupted work and operation ordering |
+| [research.test.ts](test/research.test.ts) | Trust, endpoint validation, query encoding and bounded cited evidence without network access |
 | [pi.test.ts](test/pi.test.ts) | Message projection, SDK sessions, tool visibility, usage and child self-repair |
 | [report.test.ts](test/report.test.ts) | Attribution across job switches, verification freshness, reopening and agent tree pages |
 | [cli.test.ts](test/cli.test.ts) | Launcher, JSON report events, separate print streams, one-shot completion and resume |
 
 [fixture.ts](test/fixture.ts) provides a temporary Git repository and an in-memory Pi history. Replace `host.execute` to test a coordination rule. Use Pi's faux provider to test actual model requests. [provider.ts](test/provider.ts) supplies scripted responses for CLI and terminal tests only when loaded explicitly with `-e`.
+
+## Comparing planning strategies
+
+Run `./check.sh factory/test/comparison.test.ts` for the same isolated Git task through a single worker, a read-only planner plus fresh worker, and a planner with independent review before implementation. It verifies identical final trees and reports child requests, tokens, cache reads and time queued. The fixture scripts the model choices. Its measurements test the accounting and the additional calls each path entails. They cannot predict the value of planning on a real task.
+
+For a workload comparison, use matched starting commits, acceptance tests, role models and concurrency. Include a small fix, cross-domain change, amendment, conflicting patch, late user decision and a failed check. Capture `/report session` from a fresh chat per trial. Compare total cost per verified outcome, throughput, user questions, reassignments and failures together. Record abandoned runs and partial work in the numerator. Separate cold and warm cache samples. Keep planning or refinement where its reduction in failed work justifies its calls. The runtime leaves these choices to the lead.

@@ -23,7 +23,7 @@ async function fixture(t: TestContext) {
 	return result;
 }
 
-test("projection keeps recent turns intact and replaces older large outputs with a pointer", () => {
+test("projection stays prefix-stable as turns append and preserves evidence", () => {
 	const content = "x".repeat(9000);
 	const result = (id: string, text = content): Extract<AgentMessage, { role: "toolResult" }> => ({
 		role: "toolResult",
@@ -38,11 +38,17 @@ test("projection keeps recent turns intact and replaces older large outputs with
 	const small = result("small", "short");
 	const recent = result("recent");
 	const messages = [user, old, small, fauxAssistantMessage("one"), recent, fauxAssistantMessage("two"), result("now")];
-	assert.equal(projectMessages(messages, 3), messages);
-	const projected = projectMessages(messages, 2);
+	const projected = projectMessages(messages);
+	assert.deepEqual(projectMessages(messages.slice(0, 4)), projected.slice(0, 4));
+	const evidence = [
+		{ ...old, toolName: "inspect" },
+		{ ...old, isError: true },
+		{ ...old, toolName: "ask" },
+	];
+	assert.equal(projectMessages(evidence), evidence);
 	assert.equal(projected[0], user);
 	assert.equal(projected[2], small);
-	assert.equal(projected[4], recent);
+	assert.notEqual(projected[4], recent);
 	const previous = projected[1];
 	assert.ok(previous.role === "toolResult" && previous.content[0].type === "text");
 	assert.match(previous.content[0].text, /toolCallId=old/);

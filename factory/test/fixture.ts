@@ -15,7 +15,7 @@ import { git } from "../workspace/git.ts";
 export async function fixture(
 	t: TestContext,
 	shared: string[] = [],
-	options: Pick<FactoryConfig, "maxConcurrentChildren" | "requiredChecks"> = {},
+	options: Pick<FactoryConfig, "maxConcurrentChildren" | "requiredChecks"> & { live?: boolean } = {},
 ) {
 	const dir = mkdtempSync(join(tmpdir(), "factory-test-"));
 	const cwd = join(dir, "repo");
@@ -34,6 +34,7 @@ export async function fixture(
 		session.appendUsage(record.kind, record.provider, record.model, record.usage, record.note);
 	};
 	const host: FactoryHost = {
+		live: options.live,
 		async execute(_factory, run) {
 			if (run.assignment.workspace === "edit")
 				writeFileSync(join(run.cwd, run.assignment.objective), `${run.id}  \n`);

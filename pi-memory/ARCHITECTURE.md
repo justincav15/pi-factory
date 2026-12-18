@@ -44,7 +44,9 @@ A correction such as `/memory correct staging-region Staging uses the east clust
 
 A trusted saved chat starts enabled. Temporary and untrusted chats do not open the chat store. The `paused` table follows the session ID. Turning off removes that chat's pending and quarantined excerpts and search entries. Project disablement preserves the queue. A personal copy is a separate document in the `@personal` scope and requires an explicit command.
 
-A trusted Factory child can receive matching project documents through `factory:child`. The bridge reserves space for objective and path terms in the 12-term search. It supplies tools restricted to matching project IDs and a request-time projection capped at 192 estimated tokens. The active turn must still be enabled. Only the lead's new `factory:verification` events feed Factory checks into the current turn. The extensions exchange no database handles, transcripts or child execution privileges.
+A trusted Factory child can receive matching project documents through `factory:child`. The bridge reserves space for objective and path terms in the 12-term search. It supplies tools restricted to matching project IDs and a request-time projection capped at 192 estimated tokens. Foreground recall expires with the turn. A live child retains its restricted reader across lead turns while its chat is enabled. Turning memory off, switching chats or changing branches revokes that reader, even after a later opt-in.
+
+The bridge records the enabled chat identity when a live `factory:operation` is queued. A matching `factory:verification` creates a check-only episode keyed to the job's verification entry. It contains no user statement or unrelated lead response. A changed chat identity, disabled memory or unsafe command drops that observation. Foreground checks still join the active turn. The extensions exchange no database handles, transcripts or child execution privileges.
 
 ## Publication and recovery
 

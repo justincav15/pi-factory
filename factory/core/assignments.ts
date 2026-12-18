@@ -6,12 +6,35 @@ import { checkScope, normalizeScope } from "../workspace/scope.ts";
 import { type Assignment, LEAD, newId, type Run } from "./contracts.ts";
 import type { Factory } from "./factory.ts";
 import { resolveProfile } from "./permissions.ts";
+import { blockers, decisionRefs, jobWork } from "./work.ts";
 
-export function assignmentBatch(factory: Factory, parent: string, sharedInputs: string[] = []) {
+export interface Target {
+	work?: string;
+	jobId?: string;
+}
+export interface Prepared {
+	run: Run;
+	open?: () => Promise<Run>;
+}
+
+export function assignmentBatch(factory: Factory, parent: string, sharedInputs: string[] = [], target: Target = {}) {
 	const batch = randomUUID();
 	const dispatchedAt = Date.now();
-	const job = factory.jobIdFor(parent);
 	const owner = parent === LEAD ? undefined : factory.state.run(parent);
+	if (owner && (target.work || target.jobId)) throw new Error("Children inherit their job and work.");
+	const selected = target.jobId ?? factory.jobIdFor(parent);
+	const implicit =
+		parent === LEAD && !target.work && selected && factory.host.live
+			? jobWork(factory.state, selected).filter((w) => w.status === "open" || w.status === "deferred")
+			: [];
+	if (implicit.length > 1) throw new Error("Choose the work ID for this shared job.");
+	const work = owner?.work ?? target.work ?? implicit[0]?.id;
+	const item = work ? factory.state.item(work) : undefined;
+	const job = item ? item.job : (target.jobId ?? factory.jobIdFor(parent));
+	if (item && target.jobId && target.jobId !== job) throw new Error("Wrong job for work.");
+	if (item && ["done", "cancelled"].includes(item.status)) throw new Error("Work is closed.");
+	if (item && !factory.host.live && blockers(factory.state, item).length)
+		throw new Error("Resolve work blockers in a live session before foreground dispatch.");
 	const requirements = job ? [factory.state.job(job).requirements] : [];
 	const validated = new Set<string>();
 	const sources: Partial<Record<"read" | "write", Promise<string>>> = {};
@@ -42,16 +65,26 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 		return snapshot;
 	}
 
-	return async (assignment: Assignment): Promise<Run> => {
+	return async (assignment: Assignment): Promise<Prepared> => {
 		factory.requireCapability(parent, "delegate");
 		if (!assignment.objective.trim()) throw new Error("Specify a concrete objective.");
 		const { profile, workspace } = resolveProfile(factory.profiles, assignment);
 		if (workspace === "edit") factory.requireCapability(parent, "edit");
+		if (owner?.assignment.workspace === "read" && workspace !== "read")
+			throw new Error("Read-only assignments can delegate only read-only work.");
+		if (job && parent === LEAD) factory.operations.assertMutable(job);
 		const scope = normalizeScope(assignment.scope) ?? owner?.assignment.scope;
 		if (scope) checkScope(owner?.assignment.scope, scope);
 		if (assignment.reassigns !== undefined && factory.state.child(parent, assignment.reassigns).job !== job)
 			throw new Error("Reassign a direct child in the same job.");
-		const inputs = [...new Set([...requirements, ...sharedInputs, ...(assignment.inputs ?? [])])];
+		const inputs = [
+			...new Set([
+				...requirements,
+				...(item && !owner ? [item.request, ...decisionRefs(factory.state, item.id)] : []),
+				...sharedInputs,
+				...(assignment.inputs ?? []),
+			]),
+		];
 		for (const key of inputs) {
 			if (validated.has(key)) continue;
 			factory.state.artifactFor(parent, key);
@@ -62,19 +95,15 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 		const access = workspace === "edit" ? "write" : "read";
 		sources[access] ??= factory.workspaceFor(parent, access, job ?? null);
 		const source = await sources[access];
-		const base = await baseFor(source, workspace, inputs);
-		let cwd = source;
-		if (base) {
-			shared ??= factory.shared();
-			// The job reported unlinked shared paths when it was created. Children use the same patterns.
-			({ cwd } = await git.createWorktree(
-				source,
-				join(factory.state.directory, "worktrees", id),
-				base,
-				await shared,
-			));
-		}
-		return {
+		if (work && factory.state.item(work) !== item)
+			throw new Error("Work changed while preparing. Inspect before retrying.");
+		if (job && parent === LEAD) factory.operations.assertMutable(job);
+		const deferred = item && blockers(factory.state, item).length;
+		// A live edit may spend minutes waiting on dependencies. Share the batch snapshot from first admission.
+		const base =
+			deferred || (factory.host.live && workspace === "edit") ? undefined : await baseFor(source, workspace, inputs);
+		const run: Run = {
+			work,
 			id,
 			parent,
 			job,
@@ -82,12 +111,28 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 			dispatchedAt,
 			assignment: { ...assignment, scope, inputs, workspace },
 			profile,
-			cwd,
+			cwd: workspace === "read" ? source : join(factory.state.directory, "worktrees", id),
 			base,
 			started: Date.now(),
 			tokens: 0,
 			cost: 0,
 			questions: [],
+		};
+		if (workspace === "read") return { run };
+		if (!deferred && factory.slots.limit === undefined && base) {
+			shared ??= factory.shared();
+			const { cwd } = await git.createWorktree(source, run.cwd, base, await shared);
+			return { run: { ...run, cwd } };
+		}
+		return {
+			run,
+			open: async () => {
+				const pinned = base ?? (await baseFor(source, workspace, inputs));
+				if (!pinned) throw new Error("Missing assignment base.");
+				shared ??= factory.shared();
+				const { cwd } = await git.createWorktree(source, run.cwd, pinned, await shared);
+				return factory.state.bindWorkspace(id, cwd, pinned);
+			},
 		};
 	};
 }

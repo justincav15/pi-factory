@@ -9,20 +9,30 @@ import type { SessionState } from "../core/state.ts";
 import { brief } from "../core/views.ts";
 import { prompt } from "./prompts.ts";
 
-function delegationGuidance(profiles: Profiles) {
+function delegationGuidance(profiles: Profiles, sources: string[] = []) {
 	const available = Object.entries(profiles)
 		.filter(([name]) => name !== LEAD)
 		.map(([name, profile]) => `${name} (${profile.model}, ${profile.thinking})`)
 		.join(", ");
-	return prompt("shared", "delegation", { profiles: available });
+	const delegation = prompt("shared", "delegation", { profiles: available });
+	return sources.length
+		? `${delegation} Read-only scouts can research public queries via ${sources.join(", ")}. Keep project data private.`
+		: delegation;
 }
 
-export function leadPrompt(profiles: Profiles) {
+export function leadPrompt(profiles: Profiles, live = false, sources: string[] = []) {
 	const { lead } = profiles;
 	const actions = allowedJobActions(LEAD, lead);
+	if (live)
+		return [
+			prompt("lead", "live", { instructions: lead.instructions }),
+			lead.capabilities.includes("delegate") ? delegationGuidance(profiles, sources) : "",
+			prompt("lead", "requirements"),
+			prompt("shared", "evidence"),
+		].join("\n");
 	return [
 		prompt("lead", "intro", { instructions: lead.instructions }),
-		lead.capabilities.includes("delegate") ? delegationGuidance(profiles) : "",
+		lead.capabilities.includes("delegate") ? delegationGuidance(profiles, sources) : "",
 		prompt("lead", "requirements"),
 		prompt("shared", "evidence"),
 		actions.includes("create") ? prompt("lead", "create", { workspaceRules: prompt("shared", "workspace") }) : "",
@@ -32,39 +42,39 @@ export function leadPrompt(profiles: Profiles) {
 		.join("\n");
 }
 
-// Recent turns stay intact so a model can edit what it just read. Older large outputs become pointers.
-// Replace them only in the provider projection. Pi retains the original messages for inspection.
-export function projectMessages(messages: AgentMessage[], keepTurns: number): AgentMessage[] {
-	let boundary = -1;
-	let turns = 0;
-	for (let i = messages.length - 1; i >= 0 && turns < keepTurns; i--) {
-		if (messages[i].role !== "assistant") continue;
-		turns++;
-		boundary = i;
-	}
-	if (turns < keepTurns) return messages;
-	return messages.map((message, i) => {
-		if (i >= boundary || message.role !== "toolResult" || message.isError) return message;
-		const size = message.content.reduce((n, c) => n + (c.type === "text" ? c.text.length : c.data.length), 0);
-		if (size < 8000) return message;
-		const preview = message.content.find((c) => c.type === "text")?.text ?? "";
-		return {
+// Project routine output identically on every request. Pi keeps the exact result for inspect.
+const previewTools = new Set(["read", "grep", "find", "ls", "bash"]);
+export function projectMessages(messages: AgentMessage[]): AgentMessage[] {
+	let result: AgentMessage[] | undefined;
+	for (const [index, message] of messages.entries()) {
+		if (
+			message.role !== "toolResult" ||
+			message.isError ||
+			!previewTools.has(message.toolName) ||
+			message.content.some((c) => c.type !== "text")
+		)
+			continue;
+		const text = message.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+		if (text.length <= 8000) continue;
+		result ??= messages.slice();
+		result[index] = {
 			...message,
 			content: [
 				{
 					type: "text",
-					text: `${brief(preview, 280)}\n[Earlier ${message.toolName} output. Retrieve with inspect toolCallId=${message.toolCallId}.]`,
+					text: `${text.slice(0, 3600)}\n[… ${text.length - 4400} characters omitted. Inspect toolCallId=${message.toolCallId} for exact output.]\n${text.slice(-800)}`,
 				},
 			],
 		};
-	});
+	}
+	return result ?? messages;
 }
 
-export function childInstructions(run: Run, profiles: Profiles) {
+export function childInstructions(run: Run, profiles: Profiles, sources: string[] = []) {
 	const { profile, workspace } = run.assignment;
 	return [
 		prompt("child", "intro", { profile, workspace, instructions: run.profile.instructions }),
-		run.profile.capabilities.includes("delegate") ? delegationGuidance(profiles) : "",
+		run.profile.capabilities.includes("delegate") ? delegationGuidance(profiles, sources) : "",
 		workspace !== "read" ? prompt("child", "scope", { workspaceRules: prompt("shared", "workspace") }) : "",
 		prompt("child", "conduct"),
 		prompt("shared", "evidence"),
