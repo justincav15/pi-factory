@@ -1,6 +1,6 @@
 // Prepare against a private index, journal the intended tree, then apply the exact bytes that were checked.
 import type { Candidate, Integration } from "../core/contracts.ts";
-import { diffPaths, git, withIndex, workingTree } from "./git.ts";
+import { diffPaths, git, gitBytes, withIndex, workingTree } from "./git.ts";
 import { checkScope } from "./scope.ts";
 
 /** A review snapshot and an editable child's candidate must describe the same bytes. */
@@ -8,21 +8,34 @@ export async function capturePatch(cwd: string, base: string, scope?: string[]) 
 	const tree = await workingTree(cwd);
 	const paths = await diffPaths(cwd, base, tree);
 	checkScope(scope, paths);
-	const content = await git(
-		cwd,
-		["diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", base, tree, "--"],
-		{ raw: true },
-	);
+	// Fixed prefixes keep the patch applicable with -p1 whatever diff.noprefix or diff.mnemonicPrefix say.
+	const content = await gitBytes(cwd, [
+		"diff",
+		"--binary",
+		"--full-index",
+		"--no-ext-diff",
+		"--no-textconv",
+		"--no-renames",
+		"--src-prefix=a/",
+		"--dst-prefix=b/",
+		base,
+		tree,
+		"--",
+	]);
 	return { tree, paths, content };
 }
 
-async function patchedTree(cwd: string, index: string, base: string, patch: string) {
+async function patchedTree(cwd: string, index: string, base: string, patch: string | Buffer) {
 	await git(cwd, ["read-tree", base], { index });
 	await git(cwd, ["apply", "--cached", "--whitespace=nowarn"], { input: patch, index });
 	return git(cwd, ["write-tree"], { index });
 }
 
-export async function prepareIntegration(cwd: string, candidate: Candidate, patch: string): Promise<Integration> {
+export async function prepareIntegration(
+	cwd: string,
+	candidate: Candidate,
+	patch: string | Buffer,
+): Promise<Integration> {
 	const before = await workingTree(cwd);
 	const touched = new Set(await diffPaths(cwd, candidate.base, before));
 	const overlap = candidate.paths.filter((path) => touched.has(path));
@@ -41,7 +54,7 @@ export async function prepareIntegration(cwd: string, candidate: Candidate, patc
 }
 
 /** Replaying a pending acceptance can encounter either side of the write. Any third tree needs human judgment. */
-export async function applyIntegration(cwd: string, patch: string, { before, after }: Integration) {
+export async function applyIntegration(cwd: string, patch: string | Buffer, { before, after }: Integration) {
 	const current = await workingTree(cwd);
 	if (current === after) return;
 	if (current !== before)

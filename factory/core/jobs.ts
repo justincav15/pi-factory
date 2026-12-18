@@ -187,7 +187,7 @@ export async function accept(factory: Factory, actor: string, runId: string) {
 	checkScope(run.assignment.scope, candidate.paths);
 	const patchKey = state.patchRef(run);
 	if (!patchKey) throw new Error("Candidate patch metadata missing.");
-	const patch = state.readArtifact(patchKey);
+	const patch = state.readArtifactBytes(patchKey);
 
 	// Persist intent before the only worktree mutation. A restart can then distinguish both possible outcomes.
 	const pending = run.pending ?? (await prepareIntegration(cwd, candidate, patch));

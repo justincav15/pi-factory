@@ -8,12 +8,16 @@ import { dirname, join } from "node:path";
 import type { Run } from "../core/contracts.ts";
 
 interface GitOptions {
-	input?: string;
+	input?: string | Buffer;
 	index?: string;
-	raw?: boolean;
 }
 
-export function git(cwd: string, args: string[], options: GitOptions = {}): Promise<string> {
+export async function git(cwd: string, args: string[], options: GitOptions = {}): Promise<string> {
+	return (await gitBytes(cwd, args, options)).toString("utf8").replace(/\n$/, "");
+}
+
+/** Patches carry file bytes verbatim. Decoding them as text would corrupt non-UTF-8 files. */
+export function gitBytes(cwd: string, args: string[], options: GitOptions = {}): Promise<Buffer> {
 	// A launcher invoked from a Git hook can otherwise inherit the user's real checkout and index.
 	const env = { ...process.env };
 	for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete env[key];
@@ -22,10 +26,10 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
 		const child = execFile(
 			"git",
 			["-C", cwd, ...args],
-			{ env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+			{ env, encoding: "buffer", maxBuffer: 256 * 1024 * 1024 },
 			(error, stdout) => {
 				if (error) reject(error);
-				else resolve(options.raw ? stdout : stdout.replace(/\n$/, ""));
+				else resolve(stdout);
 			},
 		);
 		// Git may exit before reading all input. The exit status reports the real failure.

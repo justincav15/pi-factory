@@ -23,7 +23,7 @@ export interface ArtifactDraft {
 	job?: string;
 	kind: string;
 	title: string;
-	content: string;
+	content: string | Buffer;
 	summary: string;
 	inputs?: ArtifactRef[];
 	previous?: ArtifactRef;
@@ -233,8 +233,13 @@ export class SessionState {
 	}
 
 	readArtifact(key: ArtifactRef): string {
+		return this.readArtifactBytes(key).toString("utf8");
+	}
+
+	/** Patches must be applied from the stored bytes, not from their text rendering. */
+	readArtifactBytes(key: ArtifactRef): Buffer {
 		const artifact = this.artifact(key);
-		const content = readFileSync(artifact.reference, "utf8");
+		const content = readFileSync(artifact.reference);
 		if (createHash("sha256").update(content).digest("hex") !== artifact.digest)
 			throw new Error(`Artifact integrity check failed for ${key}`);
 		return content;

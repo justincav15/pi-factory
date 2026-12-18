@@ -126,6 +126,22 @@ test("binary content and deletions round trip through a patch", async (t) => {
 	assert.deepEqual(readFileSync(join(job.cwd, ":literal.bin")), data);
 });
 
+test("non-UTF-8 text survives a patch under diff.noprefix", async (t) => {
+	const { cwd, factory, host } = await fixture(t);
+	await git(cwd, ["config", "diff.noprefix", "true"]);
+	const job = await jobs.create(factory, { objective: "Latin-1" });
+	const data = Buffer.from("caf\xe9\nna\xefve\n", "latin1");
+	host.execute = async (_factory, run) => {
+		mkdirSync(join(run.cwd, "src"));
+		writeFileSync(join(run.cwd, "src", "latin1.txt"), data);
+		return agentResult("completed", "Latin-1");
+	};
+	const child = await factory.delegate(LEAD, { profile: "worker", objective: "Add file" });
+	await factory.collect(LEAD);
+	await jobs.accept(factory, LEAD, child);
+	assert.deepEqual(readFileSync(join(job.cwd, "src", "latin1.txt")), data);
+});
+
 test("a detached task activated during a job switch can only integrate into its original job", async (t) => {
 	const { factory } = await fixture(t);
 	const first = await jobs.create(factory, { objective: "First" });
