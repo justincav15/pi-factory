@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { agentResult, LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
+import { SessionState } from "../core/state.ts";
+import { factoryChange } from "../pi/journal.ts";
 import { fixture } from "./fixture.ts";
 
 test("a report write failure is collectable and keeps the candidate worktree for inspection", async (t) => {
@@ -100,4 +102,32 @@ test("replay counts recorded inferences once when a run stops before its final r
 	assert.equal(finished.result?.status, "completed");
 	assert.equal(finished.tokens, 80);
 	assert.equal(finished.cost, 0.25);
+});
+
+test("run updates journal only changed fields and usage, and full v1 run records still replay", async (t) => {
+	const { factory, replay, session, dir } = await fixture(t, [], { live: true, maxConcurrentChildren: 1 });
+	const { state } = factory;
+	const id = await factory.delegate(LEAD, { profile: "scout", objective: "Small" });
+	await factory.collect(LEAD);
+	state.addUsage(id, 120, 0.5);
+	state.updateRun(id, { rejection: "Not needed" });
+	const updates = session.getBranch().flatMap((entry) => {
+		const change = factoryChange(entry);
+		return change?.kind === "runUpdate" && change.id === id ? [change] : [];
+	});
+	assert.ok(updates.length > 2);
+	for (const update of updates) assert.ok(!("assignment" in update.set) && !("profile" in update.set));
+	assert.ok(updates.some((update) => update.unset?.includes("phase")));
+	assert.deepEqual(updates.at(-1)?.set, { rejection: "Not needed", tokens: 120, cost: 0.5 });
+	const live = JSON.stringify(state.run(id));
+	assert.equal(JSON.stringify(replay().state.run(id)), live);
+	const legacy = new SessionState(
+		join(dir, "legacy"),
+		[
+			{ kind: "change", change: { kind: "run", value: { ...state.run(id), result: undefined, phase: "running" } } },
+			{ kind: "change", change: { kind: "run", value: state.run(id) } },
+		],
+		() => {},
+	);
+	assert.equal(JSON.stringify(legacy.run(id)), live);
 });

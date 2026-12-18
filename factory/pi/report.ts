@@ -6,7 +6,7 @@ import {
 	type ExtensionContext,
 	type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { LEAD } from "../core/contracts.ts";
+import { LEAD, runRecords } from "../core/contracts.ts";
 import { buildReport, type FactoryReport, type LeadMeasure } from "../core/report.ts";
 import type { SessionState } from "../core/state.ts";
 import { brief } from "../core/views.ts";
@@ -202,16 +202,18 @@ export function measureLead(
 		pending = undefined;
 	}
 
+	const runRecord = runRecords();
 	for (const entry of entries) {
 		const change = factoryChange(entry);
+		const changedRun = change && runRecord(change);
 		if (entry.type === "usage" && entry.kind === "subagent" && entry.note) {
 			const run = state.runs.get(entry.note);
 			if (run && includes(run)) count(entry.usage);
 		}
 		if (change?.kind === "work" && jobId && state.item(change.value.id).job === jobId)
 			started ??= Date.parse(entry.timestamp);
-		if (change?.kind === "run" && includes(change.value)) {
-			const run = change.value;
+		if (changedRun && includes(changedRun)) {
+			const run = changedRun;
 			if (run.parent === LEAD) delegated = true;
 			if (run.result || (run.phase && run.phase !== "running")) active.delete(run.id);
 			else active.add(run.id);

@@ -20,14 +20,18 @@ export function notifications(pi: ExtensionAPI, state: SessionState) {
 		let key: string | undefined;
 		// The lead already saw an awaited outcome in its own tool result.
 		if (change.kind === "operation" && change.value.ended && !change.value.awaited) key = change.value.id;
-		if (change.kind === "run" && change.value.parent === LEAD) {
-			const run = change.value;
+		let id: string | undefined;
+		if (change.kind === "operation") id = change.value.id;
+		// Observers run after the reducer, so an update can be read as the complete current run.
+		const run = change.kind === "run" ? change.value : change.kind === "runUpdate" ? state.run(change.id) : undefined;
+		if (run?.parent === LEAD) {
+			id = run.id;
 			const question = openQuestion(run);
 			if (question) key = question.id;
 			else if (run.result && !run.delivered) key = run.id;
 		}
-		if (!key || sent.has(key)) return;
-		if (change.kind === "operation" || change.kind === "run") pending.set(key, change.value.id);
+		if (!key || !id || sent.has(key)) return;
+		pending.set(key, id);
 		schedule();
 	}
 

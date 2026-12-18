@@ -224,7 +224,7 @@ test("RPC settles with a live scout, compacts, handles unrelated input and resum
 		if (event.type === "entry_appended") {
 			const entry = event.entry;
 			if (entry.customType === WORK_ENTRY && entry.data.kind === "decision") decision = entry.data.value.id;
-			if (entry.customType === FACTORY_ENTRY && entry.data.kind === "run" && entry.data.value.delivered)
+			if (entry.customType === FACTORY_ENTRY && entry.data.kind === "runUpdate" && entry.data.set.delivered)
 				delivered = true;
 		}
 		if (event.type === "message_end" && event.message.role === "assistant") {

@@ -6,6 +6,7 @@ import {
 	type Artifact,
 	type ArtifactRef,
 	agentResult,
+	applyRunUpdate,
 	artifactRef,
 	type Change,
 	type Decision,
@@ -14,6 +15,7 @@ import {
 	newId,
 	type Operation,
 	type Run,
+	type RunPatch,
 	type WorkItem,
 } from "./contracts.ts";
 
@@ -34,26 +36,7 @@ export interface ArtifactDraft {
 }
 
 // Run updates cannot reassign the parent, job or workspace. Usage arrives separately from Pi.
-type RunUpdate = Partial<
-	Pick<
-		Run,
-		| "grants"
-		| "phase"
-		| "queuedAt"
-		| "queueMs"
-		| "compactions"
-		| "trace"
-		| "check"
-		| "result"
-		| "candidate"
-		| "ended"
-		| "delivered"
-		| "pending"
-		| "integrated"
-		| "rejection"
-		| "questions"
-	>
->;
+type RunChanges = Omit<RunPatch, "cwd" | "base" | "tokens" | "cost">;
 
 export class SessionState {
 	readonly directory: string;
@@ -79,6 +62,8 @@ export class SessionState {
 	private readonly listeners = new Set<(change: Change) => void>();
 	private readonly childIds = new Map<string, string[]>();
 	private readonly ownedRefs = new Map<string, ArtifactRef[]>();
+	/** Usage totals as last journaled. Live totals run ahead between records. */
+	private readonly recordedUsage = new Map<string, { tokens: number; cost: number }>();
 
 	constructor(directory: string, entries: JournalEntry[], append: (change: Change) => void) {
 		this.directory = directory;
@@ -158,6 +143,16 @@ export class SessionState {
 					this.childIds.set(run.parent, ids);
 				}
 				this.runsById.set(run.id, run);
+				this.recordedUsage.set(run.id, { tokens: run.tokens, cost: run.cost });
+				break;
+			}
+			case "runUpdate": {
+				const prior = this.runsById.get(change.id);
+				if (!prior) break;
+				const run = applyRunUpdate(prior, change);
+				this.runsById.set(run.id, run);
+				if (change.set.tokens !== undefined || change.set.cost !== undefined)
+					this.recordedUsage.set(run.id, { tokens: run.tokens, cost: run.cost });
 				break;
 			}
 			case "artifact": {
@@ -214,9 +209,8 @@ export class SessionState {
 	bindWorkspace(id: string, cwd: string, base: string) {
 		const run = this.run(id);
 		if (run.base && run.base !== base) throw new Error("Assignment base changed.");
-		const next = { ...run, cwd, base };
-		if (run.cwd !== cwd || !run.base) this.record({ kind: "run", value: next });
-		return next;
+		if (run.cwd !== cwd || !run.base) this.patchRun(id, { cwd, base });
+		return this.run(id);
 	}
 
 	startRun(run: Run) {
@@ -224,10 +218,31 @@ export class SessionState {
 	}
 
 	/** Always merge into the latest record so independent updates cannot overwrite each other. */
-	updateRun(id: string, changes: RunUpdate): Run {
-		const next = { ...this.run(id), ...changes };
-		this.record({ kind: "run", value: next });
-		return next;
+	updateRun(id: string, changes: RunChanges): Run {
+		this.patchRun(id, changes);
+		return this.run(id);
+	}
+
+	/** Journal only what changed. Unjournaled usage rides along with the next update. */
+	private patchRun(id: string, changes: RunPatch) {
+		const prior = this.run(id);
+		const set: Record<string, unknown> = {};
+		const unset: string[] = [];
+		for (const [key, value] of Object.entries(changes)) {
+			if (value !== undefined) set[key] = value;
+			else if (key in prior) unset.push(key);
+		}
+		const recorded = this.recordedUsage.get(id);
+		if (recorded?.tokens !== prior.tokens || recorded?.cost !== prior.cost) {
+			set.tokens = prior.tokens;
+			set.cost = prior.cost;
+		}
+		this.record({
+			kind: "runUpdate",
+			id,
+			set: set as RunPatch,
+			...(unset.length && { unset: unset as (keyof RunPatch)[] }),
+		});
 	}
 
 	// Pi persists each inference separately. The next run record will include the new totals.

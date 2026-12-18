@@ -360,7 +360,8 @@ test("waiting for a whole batch reacquires a slot only once", { timeout: 5000 },
 	assert.equal(done.status, "completed", done.summary);
 	const phases = session.getBranch().flatMap((entry) => {
 		const change = factoryChange(entry);
-		return change?.kind === "run" && change.value.id === id && change.value.phase ? [change.value.phase] : [];
+		if (change?.kind === "run" && change.value.id === id && change.value.phase) return [change.value.phase];
+		return change?.kind === "runUpdate" && change.id === id && change.set.phase ? [change.set.phase] : [];
 	});
 	assert.deepEqual(phases, ["queued", "running", "waiting", "running"]);
 });

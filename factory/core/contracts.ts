@@ -206,12 +206,45 @@ export function currentInputs(run: Run): ArtifactRef[] {
 export type WorkChange =
 	{ kind: "work"; value: WorkItem } | { kind: "decision"; value: Decision } | { kind: "operation"; value: Operation };
 
+/** Fields an update can change. Identity, ownership, assignment and profile are fixed when a run starts. */
+export type RunPatch = Partial<
+	Omit<Run, "id" | "parent" | "job" | "work" | "assignment" | "profile" | "batch" | "dispatchedAt" | "started">
+>;
+
+/** Only the fields that changed. Unset lists fields that were cleared, since JSON cannot carry undefined. */
+export type RunUpdate = { kind: "runUpdate"; id: string; set: RunPatch; unset?: (keyof RunPatch)[] };
+
 export type Change =
 	| WorkChange
 	| { kind: "run"; value: Run }
+	| RunUpdate
 	| { kind: "job"; value: Job }
 	| { kind: "select"; value?: string }
 	| { kind: "artifact"; value: Artifact };
+
+export function applyRunUpdate(run: Run, { set, unset = [] }: RunUpdate): Run {
+	const next: Record<string, unknown> = { ...run, ...set };
+	for (const key of unset) delete next[key];
+	return next as Run;
+}
+
+/**
+ * Follow complete run records through journal changes in order. A full record starts or replaces a run.
+ * An update merges into the latest record. Returns the resulting run, or undefined for other changes.
+ */
+export function runRecords() {
+	const runs = new Map<string, Run>();
+	return (change: Change): Run | undefined => {
+		let run: Run | undefined;
+		if (change.kind === "run") run = change.value;
+		else if (change.kind === "runUpdate") {
+			const prior = runs.get(change.id);
+			if (prior) run = applyRunUpdate(prior, change);
+		}
+		if (run) runs.set(run.id, run);
+		return run;
+	};
+}
 
 export function newId(prefix: "job" | "run" | "a" | "work" | "decision" | "q" | "op") {
 	return `${prefix}-${randomUUID().slice(0, 12)}`;
