@@ -25,7 +25,10 @@ export const assignmentSchema = Type.Object(
 			Type.String({ pattern: "\\S", description: "Previous direct run ID this assignment replaces." }),
 		),
 		scope: Type.Optional(
-			Type.Array(Type.String(), { description: "Allowed repository-relative files or directories, no globs." }),
+			Type.Array(Type.String(), {
+				minItems: 1,
+				description: "Allowed repository-relative files or directories, no globs. Omit to allow any path.",
+			}),
 		),
 		workspace: Type.Optional(Type.Enum(["read", "snapshot", "edit"] as const, { type: "string" })),
 	},

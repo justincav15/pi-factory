@@ -10,6 +10,9 @@ import { startSession } from "./pi/session.ts";
 import { registerCommands } from "./pi/terminal.ts";
 import { buildTools } from "./pi/tools.ts";
 
+// Escape in the legacy encoding or the kitty keyboard protocol.
+const ESCAPE = /^\x1b(?:\[27(?:;1(?::\d)?)?u)?$/;
+
 export default function factoryExtension(pi: ExtensionAPI) {
 	const agentDir = resolve(getAgentDir());
 	const config = loadConfig(agentDir);
@@ -62,7 +65,24 @@ export default function factoryExtension(pi: ExtensionAPI) {
 			await session.factory.cancelChildren(LEAD);
 			return;
 		}
-		const results = await session.factory.settle(LEAD, ctx.signal);
+		// Pi has no run signal at this boundary. Watch for the default interrupt key while children finish.
+		const interrupt = new AbortController();
+		const unsubscribe = ctx.hasUI
+			? ctx.ui.onTerminalInput((data) => {
+					if (ESCAPE.test(data)) interrupt.abort();
+					return undefined;
+				})
+			: undefined;
+		let results: Awaited<ReturnType<typeof session.factory.settle>>;
+		try {
+			results = await session.factory.settle(LEAD, interrupt.signal);
+		} catch (error) {
+			if (!interrupt.signal.aborted) throw error;
+			await session.factory.cancelChildren(LEAD);
+			return;
+		} finally {
+			unsubscribe?.();
+		}
 		if (!results.length) return;
 		return {
 			entries: [
@@ -78,5 +98,9 @@ export default function factoryExtension(pi: ExtensionAPI) {
 		};
 	});
 	// The final reply's usage is available only after the agent settles.
-	pi.on("agent_settled", (_event, ctx) => session.flushReports(ctx));
+	// An aborted run skips agent_before_settle, so stop its children here.
+	pi.on("agent_settled", async (event, ctx) => {
+		if (event.aborted) await session.factory.cancelChildren(LEAD);
+		await session.flushReports(ctx);
+	});
 }

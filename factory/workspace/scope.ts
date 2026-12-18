@@ -4,6 +4,8 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export function normalizeScope(scope: string[] | undefined): string[] | undefined {
 	if (!scope) return;
+	// An empty list would forbid every write. Omitting scope is how an assignment allows any path.
+	if (!scope.length) throw new Error("Omit scope to allow any path, or list at least one path.");
 	return scope.map((path) => {
 		if (!path || isAbsolute(path) || path.split(/[\\/]/).includes("..") || path.includes("\0"))
 			throw new Error("Use repository-relative scope paths.");

@@ -28,7 +28,7 @@ if (args[commandIndex] === "memory") {
 }
 // The pinned npm package. Resolve it only when launching Pi so memory commands work without it.
 const cli = [join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle/cli.js")];
-const commands = ["auth", "install", "remove", "update", "list", "config"];
+const commands = ["auth", "install", "remove", "update", "list", "config", "mcp"];
 if (!commands.includes(args[commandIndex])) {
 	const { loadConfig, THINKING_LEVELS } = await import("./core/config.ts");
 	const { lead } = loadConfig(dir).profiles;

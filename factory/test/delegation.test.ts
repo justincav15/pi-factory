@@ -54,6 +54,10 @@ test("path boundary, symlink escapes, nested scope escalation and shell side eff
 		async () => factory.delegate(LEAD, { profile: "worker", objective: "x", scope: ["../src"] }),
 		/relative/,
 	);
+	await assert.rejects(
+		async () => factory.delegate(LEAD, { profile: "worker", objective: "x", scope: [] }),
+		/Omit scope/,
+	);
 	const id = await factory.delegate(LEAD, { profile: "domainLead", objective: "other", scope: ["src"] });
 	await assert.rejects(
 		async () => factory.delegate(id, { profile: "worker", objective: "other", scope: ["other"] }),
