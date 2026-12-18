@@ -12,6 +12,14 @@ function decode<T>(row: unknown): T {
 	return JSON.parse((row as Stored).data) as T;
 }
 
+const stopWords = new Set(
+	(
+		"the a an and or but nor to of in on at by for from with into onto as is are was were be been being it its this " +
+		"that these those so if then than not no do does did can could should would will shall may might must we you " +
+		"he she they them our your their my me us i all any each some when what which who how why where there here"
+	).split(" "),
+);
+
 export class Repository {
 	private readonly db: DatabaseSync;
 	readonly queue: DreamQueue;
@@ -51,14 +59,16 @@ export class Repository {
 				return;
 			}
 			this.db.prepare("INSERT OR IGNORE INTO paused(session) VALUES (?)").run(session);
-			// A dream may already be in flight. Invalidate its snapshot before discarding these entries.
-			this.invalidate(project);
 			this.db
 				.prepare(
 					"DELETE FROM search WHERE project=? AND id IN (SELECT id FROM episodes WHERE session=? AND pending<>0 AND project=?)",
 				)
 				.run(project, session, project);
-			this.db.prepare("DELETE FROM episodes WHERE project=? AND session=? AND pending<>0").run(project, session);
+			const removed = this.db
+				.prepare("DELETE FROM episodes WHERE project=? AND session=? AND pending<>0")
+				.run(project, session);
+			// A dream in flight may cite these entries. Invalidate its snapshot only when something was discarded.
+			if (removed.changes) this.invalidate(project);
 		});
 	}
 
@@ -179,8 +189,12 @@ export class Repository {
 
 	search(reader: Reader, query: string, kind: "documents" | "project" | "episodes" = "documents") {
 		const episodes = kind === "episodes";
-		const terms = query.match(/[\p{L}\p{N}_]+/gu)?.slice(0, 12);
-		if (!terms || (reader.childIds && (episodes || !reader.childIds.size))) return [];
+		// Terms are ORed, so a function word would match almost every document.
+		const terms = query
+			.match(/[\p{L}\p{N}_]+/gu)
+			?.filter((word) => word.length > 1 && !stopWords.has(word.toLowerCase()))
+			.slice(0, 12);
+		if (!terms?.length || (reader.childIds && (episodes || !reader.childIds.size))) return [];
 		const match = terms.map((word) => `"${word}"`).join(" OR ");
 		const scope = reader.childIds || kind !== "documents" ? [reader.project] : [reader.project, PERSONAL];
 		const ids = reader.childIds ? [...reader.childIds] : [];

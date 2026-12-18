@@ -21,13 +21,14 @@ export function modelAdapter(registry: () => Promise<ModelRegistry>): DreamModel
 				systemPrompt: instructions,
 				messages: [{ role: "user", content: JSON.stringify(input), timestamp: Date.now() }],
 			},
-			{ signal: AbortSignal.timeout(180000), maxTokens: 16384 },
+			// complete() sends maxTokens verbatim. Stay within the model's own output limit.
+			{ signal: AbortSignal.timeout(180000), maxTokens: Math.min(16384, model.maxTokens || 16384) },
 		);
 		// A truncated answer is unusable output. Provider failures stay ordinary errors and never quarantine evidence.
 		if (response.stopReason === "length") throw new InvalidDream("Dream response exceeded the output limit.");
 		if (response.stopReason !== "stop")
 			throw new Error(
-				`Dream model stopped: ${response.stopReason}. Check the model, credentials and context limit.`,
+				`Dream model stopped: ${response.stopReason}${response.errorMessage ? ` (${response.errorMessage})` : ""}. Check the model, credentials and context limit.`,
 			);
 		return {
 			text: response.content

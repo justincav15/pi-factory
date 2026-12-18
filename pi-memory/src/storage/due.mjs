@@ -8,7 +8,7 @@ export function hasDueWork(home) {
 	if (!existsSync(path) || !existsSync(join(home, "config.json"))) return false;
 	const config = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
 	if (!config.dreamModel || config.scheduled === false) return false;
-	const db = new DatabaseSync(path, { readOnly: true });
+	const db = new DatabaseSync(path, { readOnly: true, timeout: 3000 });
 	try {
 		const now = Date.now();
 		const pending = db

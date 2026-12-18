@@ -560,3 +560,33 @@ test("primary memory shows every fact of an essential topic, or points to the re
 	assert.doesNotMatch(tight, /Deploys/);
 	assert.match(tight, /More available/);
 });
+
+test("fenced or chatty JSON and null optional fields parse. Quarantined evidence can be requeued", async (t) => {
+	const { store, episode, dream } = fixture(t);
+	const stuck = episode("stuck");
+	const invalid: DreamModel = async () => response({ changes: "not a list" });
+	for (let i = 0; i < 3; i++) await assert.rejects(dream(invalid), /at most 12/);
+	assert.equal(store.queue.status(project).quarantined, 1);
+	assert.equal(
+		store.write(() => store.queue.requeue(project)),
+		1,
+	);
+	const change = { ...topic(stuck.id), context: null, alternative: "" };
+	await dream(async (_model, prompt) => ({
+		text:
+			prompt === curation
+				? '{"essentials":[],"retire":[]}'
+				: `Here are the changes:\n\`\`\`json\n${JSON.stringify({ changes: [change] })}\n\`\`\`\nDone.`,
+		tokens: 1,
+		cost: 0,
+	}));
+	assert.equal(store.current(project, "suite")?.status, "published");
+	assert.equal(store.queue.status(project).quarantined, 0);
+});
+
+test("function words never match unrelated documents", (t) => {
+	const { store } = fixture(t);
+	edit(store, project, "remember", "staging", "Staging uses the west cluster.");
+	assert.deepEqual(store.search({ project }, "fix the login bug in src to handle expiry", "project"), []);
+	assert.deepEqual(store.search({ project }, "which cluster does staging use"), ["staging"]);
+});

@@ -44,7 +44,7 @@ Local capture, recall and explicit edits work before you configure a provider. *
 /memory dream
 ```
 
-Replace `provider/model` with the exact Pi model ID. The default interval is six hours. The configuration command validates the model and installs one Linux systemd user timer per agent directory. The timer checks every 15 minutes. The check exits before launching Pi when no project has due work. Normal chat runs never wait for the timer. Each run drains every eligible pending episode of a project in groups of 12, so the backlog never grows across runs. Episodes that arrive during a run wait for the next one. A failed batch stops the run, keeps its evidence and the previous published version. A batch whose model output is rejected three times is quarantined and counted in `/memory status`, so it cannot block later evidence.
+Replace `provider/model` with the exact Pi model ID. The default interval is six hours. The configuration command validates the model and installs one Linux systemd user timer per agent directory. The timer checks every 15 minutes. The check exits before launching Pi when no project has due work. Normal chat runs never wait for the timer. Each run drains every eligible pending episode of a project in groups of 12, so the backlog never grows across runs. Episodes that arrive during a run wait for the next one. A failed batch stops the run, keeps its evidence and the previous published version. A batch whose model output is rejected three times is quarantined and counted in `/memory status`, so it cannot block later evidence. `/memory requeue` returns it to the queue.
 
 Use `/memory configure provider/model 6 --manual` for manual dreams only, including on systems without systemd. Use `/memory unschedule` to remove an installed timer before moving or removing the package. A scheduled run needs Pi credentials available to the user service and a provider available to headless Pi without auxiliary extensions. The model adapter never silently substitutes the chat model. A manual dream bypasses the clock and still requires eligible evidence.
 
@@ -66,6 +66,7 @@ Use `/memory configure provider/model 6 --manual` for manual dreams only, includ
 | `/memory share <id>` | Copy a published item into personal memory without its evidence or history |
 | `/memory retire <id>` | Hide a document and preserve its history |
 | `/memory rollback <id> <revision>` | Publish a previous revision as a new user decision |
+| `/memory requeue` | Return quarantined episodes to the queue, for example after changing the dream model |
 | `/memory forget <id>` | Delete indexed revisions and their source excerpts, suppress the IDs and quarantine dependent documents |
 
 A shared copy is independent. To forget it, address `personal/<id>` explicitly. Deletion does not erase the original Pi sessions (including lookup results saved in them), external backups, assistant quotes or previously transmitted data. Use lowercase IDs with digits and hyphens. The checkout launcher accepts the same administrative operations, for example `pi-factory memory status` and `pi-factory memory configure --model provider/model --interval-hours 6`. Chat switches belong inside the chat.

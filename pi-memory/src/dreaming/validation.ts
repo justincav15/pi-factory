@@ -49,19 +49,23 @@ function knowledge(value: unknown): Knowledge {
 	throw new InvalidDream("Expected topic or skill.");
 }
 
+// Models often wrap the object in a fence or a sentence. Fall back to the outermost braces.
 function parse(text: string) {
-	try {
-		return object(
-			JSON.parse(
-				text
-					.trim()
-					.replace(/^```(?:json)?\s*/i, "")
-					.replace(/\s*```$/, ""),
-			),
-		);
-	} catch {
-		throw new InvalidDream("Dream response was not a JSON object.");
+	const trimmed = text.trim();
+	for (const candidate of [
+		trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""),
+		trimmed.slice(trimmed.indexOf("{"), trimmed.lastIndexOf("}") + 1),
+	]) {
+		try {
+			return object(JSON.parse(candidate));
+		} catch {}
 	}
+	throw new InvalidDream("Dream response was not a JSON object.");
+}
+
+// An omitted, null or empty optional field is absent, not an invalid one.
+function optional(value: unknown) {
+	return value === undefined || value === null || value === "" ? undefined : line(value);
 }
 
 // Attribution is checked against the cited source channel, never assistant prose or model-written summaries.
@@ -94,8 +98,8 @@ function attribution(data: Record<string, unknown>, value: Knowledge, sources: E
 	return {
 		basis,
 		check,
-		context: data.context === undefined ? undefined : line(data.context),
-		alternative: data.alternative === undefined ? undefined : line(data.alternative),
+		context: optional(data.context),
+		alternative: optional(data.alternative),
 	};
 }
 

@@ -10,7 +10,7 @@ import { describe, renderDocument } from "./render.ts";
 const help = `/memory on | off | status | core | list | search <query> | show <id> | history <id>
 /memory remember <id> <fact> | correct <id> <replacement> | approve <id> | retire <id>
 /memory share <id> | rollback <id> <revision> | forget <id> | episodes <query>
-/memory configure <provider/model> [hours] [--manual] | dream | unschedule
+/memory configure <provider/model> [hours] [--manual] | dream | requeue | unschedule
 /memory enable --project | disable --project
 Prefix a user-entered preference with personal/ to share it across trusted projects.`;
 
@@ -57,6 +57,10 @@ export async function command(host: Host, args: string[]) {
 				complete: host.complete,
 				allowed: host.allowed,
 			});
+		case "requeue": {
+			const count = store.write(() => store.queue.requeue(project));
+			return count ? `Requeued ${count} quarantined episodes.` : "No quarantined episodes.";
+		}
 		case "core":
 			return primaryText(host, { project }) || "Primary memory is empty.";
 		case "list":

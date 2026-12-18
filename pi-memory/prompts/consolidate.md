@@ -5,7 +5,9 @@ approach worked, its limits and counterevidence. Consider what could work better
 Separate userText, assistantText and actual checks. A pass only establishes that command's outcome, never causality.
 Return JSON only {"changes":[...]}, up to 12 changes, often none. Cite only new episode IDs. Reuse a lowercase
 hyphenated ID for a correction. Never change approved documents. Include context (conditions, reasons or conflicting
-evidence) and alternative (a possible improvement to test) when useful. These are optional, one line each.
+evidence) and alternative (a possible improvement to test) when useful. Omit them otherwise, never null.
+Every text field is one line: summary up to 150 characters, IDs up to 64, other fields up to 280. Topics and steps
+hold up to 10 entries, evidence up to 12. One invalid change discards the whole response.
 Example {"op":"upsert","id":"deployment","basis":"user","summary":"Staging host","evidence":["episode/…"],
 "knowledge":{"kind":"topic","facts":["Staging uses the west cluster."]}}.
 Use basis=user only for durable statements quoted as complete sentences from cited userText. For basis=check give one

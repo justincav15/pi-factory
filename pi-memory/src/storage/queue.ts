@@ -99,6 +99,15 @@ export class DreamQueue {
 		for (const episode of batch) attempt.run(maxAttempts, project, episode.id);
 	}
 
+	/** Return quarantined evidence to the queue with a fresh attempt count, for example after changing the model. */
+	requeue(project: string) {
+		return Number(
+			this.db
+				.prepare("UPDATE episodes SET pending=1,data=json_set(data,'$.attempts',0) WHERE project=? AND pending=2")
+				.run(project).changes,
+		);
+	}
+
 	/** Pending evidence nobody may read yet still starts a new interval, so the timer does not start Pi every check. */
 	defer(project: string, now: number) {
 		this.db.prepare("UPDATE projects SET lastRun=? WHERE project=? AND expires<=?").run(now, project, now);
