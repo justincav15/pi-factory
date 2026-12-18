@@ -1,4 +1,5 @@
 // One Factory lives for one Pi session branch. Only live tasks carry promises, abort controllers and open questions.
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import * as git from "../workspace/git.ts";
 import { assignmentBatch } from "./assignments.ts";
@@ -74,6 +75,7 @@ export class Factory {
 	private readonly waiters = new Map<string, Set<() => void>>();
 	private readonly shown = new Map<string, Set<string>>();
 	private readonly verifying = new Set<string>();
+	private readonly restoring = new Map<string, Promise<void>>();
 	private closed = false;
 
 	constructor(state: SessionState, config: FactoryConfig, cwd: string, host: FactoryHost) {
@@ -147,10 +149,28 @@ export class Factory {
 		if (!jobId && access === "read") return this.repositoryRoot();
 		if (!jobId) throw new Error("Create or select a job first.");
 		const job = this.state.job(jobId);
+		if (job.commit && !existsSync(job.cwd)) await this.restore(job);
 		await git.assertWorkspace(job.cwd, job.branch);
 		if (access === "write" && job.commit)
 			throw new Error("Job finished. Explicitly reopen its branch or create another job.");
 		return job.cwd;
+	}
+
+	/** /prune removes committed job worktrees. Concurrent reads share one checkout of the branch. */
+	private restore(job: Job) {
+		let pending = this.restoring.get(job.id);
+		if (!pending) {
+			pending = (async () => {
+				const root = job.repositoryRoot ?? (await this.repositoryRoot());
+				await git.restoreWorktree(root, job.cwd, job.branch, await this.shared());
+			})()
+				.catch((error) => {
+					throw new Error(`Could not restore ${job.cwd} from ${job.branch}: ${error}`);
+				})
+				.finally(() => this.restoring.delete(job.id));
+			this.restoring.set(job.id, pending);
+		}
+		return pending;
 	}
 
 	/** Reserve the job or child from the first Git read through publication of the result.

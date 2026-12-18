@@ -39,6 +39,7 @@ The root and each domain lead use the same tools and job operations. [core/permi
 | Where do model calls happen? | [pi/child-session.ts](pi/child-session.ts) starts a Pi SDK session per child with Pi's public `DefaultResourceLoader`, selects its model, records usage, settles questions and results, and returns a missing result or out-of-scope edits to the child for repair. Pi runs the root conversation. |
 | Where do I change instructions or context size? | [pi/context.ts](pi/context.ts) builds prompts, shortens earlier tool output and defines the `submit_result` tool that ends a child's turn. [core/views.ts](core/views.ts) prepares summaries, inspection results and continuation data. |
 | What makes work eligible for a commit? | [core/jobs.ts](core/jobs.ts) creates and reopens jobs, publishes snapshots, accepts or rejects candidates, verifies and finishes. |
+| When are worktrees removed? | `releaseWorktree` in [workspace/git.ts](workspace/git.ts) removes a child's worktree once its patch is accepted or it changed nothing. [core/cleanup.ts](core/cleanup.ts) plans and applies the operator's `/prune`. `Factory.workspaceFor` restores a committed job's worktree from its branch on demand. |
 | How are files protected and patches applied? | [workspace/scope.ts](workspace/scope.ts) checks paths. [pi/workspace-tools.ts](pi/workspace-tools.ts) passes Pi's write and edit tools file operations that check the exact resolved target before writing. [workspace/git.ts](workspace/git.ts) manages worktrees, shared links, private indexes and commits. Every Git call is asynchronous because the lead and all children share one process. [workspace/patches.ts](workspace/patches.ts) captures, checks and applies diffs. |
 | How does resume work? | [core/state.ts](core/state.ts) records and replays journal entries, indexes children, checks artifact access and detects superseded inputs. [pi/journal.ts](pi/journal.ts) turns the selected Pi branch into those entries. |
 | Where are slash commands and status lines? | [pi/terminal.ts](pi/terminal.ts) registers slash commands and renders interactive state. |
@@ -75,7 +76,7 @@ The three workspace modes share the same execution loop. A `read` child uses its
 | Selected Pi session branch | `factory.v1` changes replace individual job, run, artifact or selection records. Pi usage entries identify the run in `note`. Replay marks unfinished runs interrupted. |
 | `<agent-dir>/factory/<session-id>/artifacts/` | Exact plans, patches, reports and verification output. A public reference is `id@revision`. The stored `Artifact.reference` and `Candidate.patch` fields are file paths. |
 | `<agent-dir>/factory/<session-id>/traces/<run-id>/` | Child Pi sessions. Use `inspect` with the run ID and `trace: true` to investigate a response. |
-| `<agent-dir>/factory/<session-id>/worktrees/` | Branch worktrees named by job ID and private worktrees named by run ID, each with symlinks to the configured `shared` paths. Pi history navigation leaves these files in place. |
+| `<agent-dir>/factory/<session-id>/worktrees/` | Branch worktrees named by job ID and private worktrees named by run ID, each with symlinks to the configured `shared` paths. Pi history navigation leaves these files in place. `/prune` removes settled ones. A committed job's worktree is a cache of its branch. |
 
 A **commit** records history. A **tree** identifies file contents and modes. A pending acceptance stores two tree IDs on the child run. Retry acceptance in the same parent worktree when it matches `before`. If it already matches `after`, the retry records success without rewriting files. A third tree stops recovery for inspection. An interrupted domain's private worktree remains available for recovery and cannot be accepted directly by the root.
 
@@ -111,7 +112,7 @@ Factory uses only Pi's public exports, so it runs against the pinned npm release
 
 | Suite | What it exercises |
 | --- | --- |
-| [jobs.test.ts](test/jobs.test.ts) | Commit checks, overlap, batch acceptance, recovery, original checkout preservation, shared links and cleanup |
+| [jobs.test.ts](test/jobs.test.ts) | Commit checks, overlap, batch acceptance, recovery, original checkout preservation, shared links, cleanup and pruning |
 | [orchestration.test.ts](test/orchestration.test.ts) | Wide and grouped batches, nested slot sharing, revision grants, failed integration and required checks |
 | [delegation.test.ts](test/delegation.test.ts) | Nested ownership, scopes, cancellation, patch rejection, reassignment, result collection and three-tier escalation |
 | [artifacts.test.ts](test/artifacts.test.ts) | Access, pinned revisions, stale reviews and snapshot isolation |

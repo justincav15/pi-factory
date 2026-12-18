@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { planPrune, prune } from "../core/cleanup.ts";
 import { agentResult, LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
+import { registerCommands } from "../pi/terminal.ts";
 import { git, head, initialize, workingTree } from "../workspace/git.ts";
 import { applyIntegration, prepareIntegration } from "../workspace/patches.ts";
 import { fixture } from "./fixture.ts";
@@ -287,6 +289,7 @@ test("shared dependencies are linked into every worktree, kept out of patches an
 	}
 	const job = await jobs.create(factory, { objective: "Use dependencies" });
 	assert.ok(lstatSync(join(job.cwd, "node_modules")).isSymbolicLink());
+	assert.match(job.warning ?? "", /Not linked from the checkout: vendor\./);
 	assert.equal(readFileSync(join(job.cwd, "packages/a/node_modules/dep/file.txt"), "utf8"), "installed\n");
 	// vendor is not ignored, so linking it would put the link into every patch.
 	assert.ok(!existsSync(join(job.cwd, "vendor")));
@@ -304,6 +307,99 @@ test("shared dependencies are linked into every worktree, kept out of patches an
 	// Ignored build output no longer keeps an integrated worktree alive. The link target is untouched.
 	assert.ok(!existsSync(factory.state.run(id).cwd));
 	assert.equal(readFileSync(join(cwd, "node_modules/dep/file.txt"), "utf8"), "installed\n");
+});
+
+test("a directory-only ignore pattern leaves shared dependencies unlinked and says how to fix it", async (t) => {
+	const { cwd, factory } = await fixture(t, ["node_modules"]);
+	writeFileSync(join(cwd, ".gitignore"), "node_modules/\n");
+	await git(cwd, ["add", ".gitignore"]);
+	await git(cwd, ["commit", "-qm", "ignore"]);
+	mkdirSync(join(cwd, "node_modules/dep"), { recursive: true });
+	const job = await jobs.create(factory, { objective: "Unshared" });
+	assert.ok(!existsSync(join(job.cwd, "node_modules")));
+	assert.match(job.warning ?? "", /node_modules rather than node_modules\//);
+	writeFileSync(join(cwd, ".gitignore"), "node_modules\n");
+	await git(cwd, ["commit", "-qam", "ignore links"]);
+	assert.equal((await jobs.create(factory, { objective: "Shared" })).warning, undefined);
+});
+
+test("prune removes settled and committed worktrees, keeps open decisions and restores a committed job", async (t) => {
+	const { cwd, factory, host } = await fixture(t);
+	const done = await jobs.create(factory, { objective: "Done" });
+	const accepted = await factory.delegate(LEAD, { profile: "worker", objective: "accepted.txt" });
+	const rejected = await factory.delegate(LEAD, { profile: "worker", objective: "rejected.txt" });
+	await factory.collect(LEAD);
+	await jobs.accept(factory, LEAD, accepted);
+	jobs.reject(factory, LEAD, rejected, "Not needed");
+	assert.ok((await jobs.verify(factory, LEAD, "true")).passed);
+	await jobs.finish(factory);
+
+	await jobs.create(factory, { objective: "Open" });
+	const waiting = await factory.delegate(LEAD, { profile: "worker", objective: "waiting.txt" });
+	await factory.collect(LEAD);
+	const execute = host.execute;
+	host.execute = async (_factory, run) => {
+		writeFileSync(join(run.cwd, "partial.txt"), "only here\n");
+		throw new Error("crashed");
+	};
+	const partial = await factory.delegate(LEAD, { profile: "worker", objective: "partial" });
+	await factory.collect(LEAD);
+	host.execute = async () => agentResult("failed", "Gave up");
+	const empty = await factory.delegate(LEAD, { profile: "worker", objective: "empty" });
+	await factory.collect(LEAD);
+	host.execute = execute;
+
+	const plan = await planPrune(factory);
+	const reasons = (items: { id: string; reason: string }[]) =>
+		Object.fromEntries(items.map((item) => [item.id, item.reason]));
+	assert.deepEqual(reasons(plan.remove), {
+		[done.id]: "job committed",
+		[rejected]: "job committed",
+		[empty]: "run failed",
+	});
+	assert.deepEqual(reasons(plan.keep), { [waiting]: "patch awaiting a decision", [partial]: "uncommitted changes" });
+	const { removed } = await prune(factory, plan);
+	assert.equal(removed.length, 3);
+	for (const path of [done.cwd, factory.state.run(rejected).cwd, factory.state.run(empty).cwd])
+		assert.ok(!existsSync(path));
+	assert.ok(existsSync(join(factory.state.run(partial).cwd, "partial.txt")));
+	const listed = await git(cwd, ["worktree", "list", "--porcelain"]);
+	assert.doesNotMatch(listed, new RegExp(`${done.id}|${rejected}|${empty}`));
+	assert.match(listed, new RegExp(waiting));
+
+	// The branch holds the commit. Using the job again checks it out at the same path.
+	jobs.select(factory, LEAD, done.id);
+	assert.equal(await factory.workspaceFor(LEAD, "read"), done.cwd);
+	assert.equal(readFileSync(join(done.cwd, "accepted.txt"), "utf8"), `${accepted}  \n`);
+	assert.equal(reasons((await planPrune(factory)).keep)[done.id], "selected job");
+	assert.equal((await jobs.reopen(factory, done.id)).commit, undefined);
+});
+
+test("/prune lists before removing and asks for confirmation", async (t) => {
+	const { factory } = await fixture(t);
+	const job = await jobs.create(factory, { objective: "Committed" });
+	await jobs.verify(factory, LEAD, "true");
+	await jobs.finish(factory);
+	jobs.select(factory, LEAD);
+	const handlers = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
+	const pi = { registerCommand: (name: string, { handler }: { handler: never }) => handlers.set(name, handler) };
+	registerCommands(pi as never, "/agent", () => factory);
+	const notes: string[] = [];
+	const run = (args: string, hasUI: boolean, confirmed = false) =>
+		handlers.get("prune")?.(args, {
+			hasUI,
+			ui: { notify: (text: string) => notes.push(text), confirm: async () => confirmed },
+		});
+	await run("", false);
+	assert.match(notes.at(-1) ?? "", /Run \/prune --yes to remove:\n.*job committed/s);
+	await run("", true, false);
+	assert.equal(notes.at(-1), "Nothing removed.");
+	assert.ok(existsSync(job.cwd));
+	await run("--yes", false);
+	assert.match(notes.at(-1) ?? "", new RegExp(`Removed 1 worktree:\n  ${job.id} · job committed`));
+	assert.ok(!existsSync(job.cwd));
+	await run("", false);
+	assert.equal(notes.at(-1), "No worktrees to remove.");
 });
 
 test("a batch acceptance applies patches in order and stops at the first conflict", async (t) => {

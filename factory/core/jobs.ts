@@ -19,7 +19,11 @@ interface NewJob {
 	from?: string;
 }
 
-export async function create(factory: Factory, { objective, requirements = objective, from }: NewJob): Promise<Job> {
+/** The job, plus a warning for the operator when configured shared paths could not be linked. */
+export async function create(
+	factory: Factory,
+	{ objective, requirements = objective, from }: NewJob,
+): Promise<Job & { warning?: string }> {
 	factory.requireJobAction(LEAD, "create");
 	if (!objective.trim()) throw new Error("Specify the job objective.");
 	const { state } = factory;
@@ -32,7 +36,7 @@ export async function create(factory: Factory, { objective, requirements = objec
 		.slice(0, 40)
 		.replace(/-$/, "");
 	const branch = `factory/${slug || "task"}-${id.slice(4)}`;
-	const cwd = await git.createWorktree(
+	const { cwd, unshared } = await git.createWorktree(
 		repositoryRoot,
 		join(state.directory, "worktrees", id),
 		base,
@@ -50,7 +54,12 @@ export async function create(factory: Factory, { objective, requirements = objec
 	const job: Job = { id, objective, requirements: original, repositoryRoot, branch, cwd, base };
 	state.saveJob(job);
 	state.selectJob(id);
-	return job;
+	return unshared.length ? { ...job, warning: unsharedWarning(unshared) } : job;
+}
+
+function unsharedWarning(paths: string[]) {
+	const [first] = paths;
+	return `Not linked from the checkout: ${paths.join(", ")}. Git would track these links, so they stay out of every worktree and checks there may lack them. Ignore each path as a file too, for example ${first} rather than ${first}/ in .gitignore or .git/info/exclude.`;
 }
 
 async function startingCommit(factory: Factory, from?: string): Promise<string> {
@@ -76,7 +85,8 @@ export async function reopen(factory: Factory, id: string): Promise<Job> {
 		factory.state.selectJob(id);
 		return job;
 	}
-	await git.assertWorkspace(job.cwd, job.branch);
+	// A pruned worktree is restored from its branch here.
+	await factory.workspaceFor(LEAD, "read", id);
 	if ((await git.head(job.cwd)) !== job.commit) throw new Error("Finished branch moved. Inspect before continuing.");
 	const reopened = { ...job, commit: undefined, check: undefined };
 	factory.state.saveJob(reopened);

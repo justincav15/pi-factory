@@ -66,7 +66,13 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 		let cwd = source;
 		if (base) {
 			shared ??= factory.shared();
-			cwd = await git.createWorktree(source, join(factory.state.directory, "worktrees", id), base, await shared);
+			// The job reported unlinked shared paths when it was created. Children use the same patterns.
+			({ cwd } = await git.createWorktree(
+				source,
+				join(factory.state.directory, "worktrees", id),
+				base,
+				await shared,
+			));
 		}
 		return {
 			id,

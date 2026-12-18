@@ -1,6 +1,7 @@
 // Interactive commands and status rendering. Print and JSON mode use Pi's native output.
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { planPrune, prune, type Worktree } from "../core/cleanup.ts";
 import { LEAD, runStatus } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import type { SessionState } from "../core/state.ts";
@@ -56,7 +57,7 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 			`Factory · ${join(agentDir, "factory.json")}`,
 			...Object.entries(factory.profiles).map(([name, profile]) => `${name}  ${profile.model}  ${profile.thinking}`),
 			"/report [job-id|session] [page]  /jobs  /agents  /artifacts  /inspect <id>",
-			"/message <id> <text>  /cancel <id>",
+			"/message <id> <text>  /cancel <id>  /prune [--yes]",
 			`Concurrent children: ${factory.slots.limit ?? "unlimited"} · Required check: ${(await factory.requiredCheck()) ?? "agent choice"}`,
 			`Shared from checkout: ${factory.sharedPatterns.join(", ") || "none"}`,
 			`Session data ${factory.state.directory}`,
@@ -84,6 +85,28 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 		await factory.cancel(LEAD, id);
 		return `Stopped ${id}`;
 	});
+	command("prune", "Remove worktrees of committed jobs and settled assignments", async (factory, args, ctx) => {
+		if (args && args !== "--yes") throw new Error("Usage: /prune [--yes]");
+		const plan = await planPrune(factory);
+		const kept = plan.keep.length ? `\nKept:\n${rows(plan.keep)}` : "";
+		if (!plan.remove.length) return `No worktrees to remove.${kept}`;
+		if (args !== "--yes") {
+			const message = `${rows(plan.remove)}\nBranches, artifacts and traces stay.`;
+			if (!ctx.hasUI) throw new Error(`Run /prune --yes to remove:\n${message}`);
+			if (!(await ctx.ui.confirm(`Remove ${count(plan.remove)}?`, message))) return "Nothing removed.";
+		}
+		const result = await prune(factory, plan);
+		const left = result.kept.length ? `\nKept:\n${rows(result.kept)}` : "";
+		return `Removed ${count(result.removed)}:\n${rows(result.removed)}${left}`;
+	});
+}
+
+function count(items: Worktree[]) {
+	return `${items.length} worktree${items.length === 1 ? "" : "s"}`;
+}
+
+function rows(items: Worktree[]) {
+	return items.map((item) => `  ${item.id} · ${item.reason}`).join("\n");
 }
 
 function listJobs(state: SessionState) {

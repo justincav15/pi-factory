@@ -49,6 +49,8 @@ export function jobTool(getFactory: () => Factory, actor: string, allowed: JobAc
 			if (!allowed.includes(params.action)) throw new Error("Action unavailable.");
 			const factory = getFactory();
 			const result = await executeJob(factory, actor, params, ctx, signal);
+			if (ctx.hasUI && typeof result === "object" && "warning" in result && typeof result.warning === "string")
+				ctx.ui.notify(result.warning, "warning");
 			if (actor === LEAD && typeof result === "object" && "branch" in result)
 				return toolOutput({ ...result, requiredCheck: await factory.requiredCheck(result) });
 			return params.action === "accept" ? delivery(result) : toolOutput(result);

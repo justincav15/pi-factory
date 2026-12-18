@@ -130,25 +130,38 @@ export interface SharedPaths {
 	patterns: string[];
 }
 
+/** `unshared` lists matching paths that could not be linked because Git would track the link. */
 export async function createWorktree(source: string, path: string, base: string, shared: SharedPaths, branch?: string) {
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 	await git(source, ["worktree", "add", "--quiet", ...(branch ? ["-b", branch] : ["--detach"]), path, base]);
 	const cwd = realpathSync(path);
-	await linkShared(cwd, shared);
-	return cwd;
+	return { cwd, unshared: await linkShared(cwd, shared) };
+}
+
+/** Recreate a pruned task worktree. The branch, not the directory, holds the committed work. */
+export async function restoreWorktree(repositoryRoot: string, path: string, branch: string, shared: SharedPaths) {
+	// Forget the removed directory first. Git refuses to check out a branch it still records elsewhere.
+	await forgetMissingWorktrees(repositoryRoot);
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	await git(repositoryRoot, ["worktree", "add", "--quiet", path, branch]);
+	await linkShared(realpathSync(path), shared);
 }
 
 // A link Git does not ignore would enter every patch. The pattern `node_modules/` matches directories only,
-// not symlinks, so such paths are skipped. Use `node_modules` in .gitignore to share them.
+// not symlinks, so such paths are skipped and returned. Use `node_modules` in .gitignore to share them.
 async function linkShared(cwd: string, { from, patterns }: SharedPaths) {
+	const unshared: string[] = [];
 	for (const pattern of patterns) {
 		for (const match of globSync(pattern, { cwd: from })) {
 			const link = join(cwd, match);
 			if (!existsSync(dirname(link)) || lstatSync(link, { throwIfNoEntry: false })) continue;
 			symlinkSync(join(from, match), link);
-			if (!(await ignored(cwd, match))) unlinkSync(link);
+			if (await ignored(cwd, match)) continue;
+			unlinkSync(link);
+			unshared.push(match);
 		}
 	}
+	return unshared;
 }
 
 export async function ignored(cwd: string, path: string) {
@@ -180,6 +193,27 @@ export async function commitVerifiedTree(cwd: string, branch: string, expected: 
 	if ((await git(cwd, ["rev-parse", "HEAD^{tree}"])) !== expected || (await workingTree(cwd)) !== expected)
 		throw new Error("The commit or worktree changed during finish. Verify again.");
 	return head(cwd);
+}
+
+/** HEAD, current branch, and whether every file that Git does not ignore matches HEAD. */
+export async function worktreeStatus(path: string) {
+	await assertWorkspace(path);
+	const commit = await head(path);
+	return {
+		head: commit,
+		branch: await git(path, ["branch", "--show-current"]),
+		clean: (await workingTree(path)) === (await git(path, ["rev-parse", `${commit}^{tree}`])),
+	};
+}
+
+/** Delete a worktree directory, including ignored files and shared links. Link targets are untouched. */
+export function removeWorktree(repositoryRoot: string, path: string) {
+	return git(repositoryRoot, ["worktree", "remove", "--force", path]);
+}
+
+/** Forget worktrees whose directories no longer exist. */
+export function forgetMissingWorktrees(repositoryRoot: string) {
+	return git(repositoryRoot, ["worktree", "prune"]);
 }
 
 /**
