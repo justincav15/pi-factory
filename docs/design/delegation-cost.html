@@ -1,0 +1,98 @@
+<div id="factory-cost">
+  <h3>Expected cost per completed change</h3>
+  <div class="text-small text-muted">Illustrative costs · Equal final quality · Lead finishes every escalation</div>
+  <div id="fc-bars" data-visualize-await-ready></div>
+  <div id="fc-outcomes" class="viz-row tabular-nums" aria-live="polite">
+    <span id="fc-cheapest"></span>
+    <span id="fc-threshold"></span>
+  </div>
+  <hr>
+  <div class="viz-controls tabular-nums">
+    <label class="form-label"><span>Similar changes <output for="fc-n"></output></span>
+      <input class="form-range" type="range" id="fc-n" min="1" max="50" step="1" value="8">
+    </label>
+    <label class="form-label"><span>One-time lead prep <output for="fc-setup"></output></span>
+      <input class="form-range" type="range" id="fc-setup" min="0" max="50" step="1" value="16">
+    </label>
+    <label class="form-label"><span>Worker and checks <output for="fc-worker"></output></span>
+      <input class="form-range" type="range" id="fc-worker" min="0" max="12" step="0.5" value="2">
+    </label>
+    <label class="form-label"><span>Lead per change or redo <output for="fc-lead"></output></span>
+      <input class="form-range" type="range" id="fc-lead" min="1" max="40" step="1" value="10">
+    </label>
+    <label class="form-label"><span>Success without prep <output for="fc-plain"></output></span>
+      <input class="form-range" type="range" id="fc-plain" min="0" max="100" step="1" value="50">
+    </label>
+    <label class="form-label"><span>Success with prep <output for="fc-prepared"></output></span>
+      <input class="form-range" type="range" id="fc-prepared" min="0" max="100" step="1" value="85">
+    </label>
+  </div>
+</div>
+<style>
+  #factory-cost output {font-weight:500; margin-inline-start:.35em; color:var(--foreground)}
+  #fc-bars {margin-block:.55em .35em}
+  #fc-outcomes {justify-content:space-between}
+  #fc-cheapest {font-weight:500}
+</style>
+<script type="module">
+import * as Plot from "https://persistent.oaistatic.com/plugins/visualize/charts/1.13.7/plot.js"
+const root = document.getElementById("factory-cost")
+const el = key => root.querySelector("#fc-" + key)
+const keys = ["n","setup","worker","lead","plain","prepared"]
+const labels = ["Lead only","Worker first","With prep"]
+const categories = ["Worker + checks","Lead execution","Shared prep"]
+const usd = value => "$" + value.toFixed(2)
+let view
+function read() {
+  return Object.fromEntries(keys.map(k => [k, el(k).valueAsNumber]))
+}
+function render() {
+  const values = read()
+  const {n,setup,worker,lead,plain,prepared} = values
+  for (const k of keys) {
+    const value = k === "n" ? String(n) : (k === "plain" || k === "prepared") ? values[k] + "%" : usd(values[k])
+    root.querySelector('output[for="fc-' + k + '"]').textContent = value
+    el(k).setAttribute("aria-valuetext",value)
+  }
+  const parts = [[0,lead,0],[worker,lead*(100-plain)/100,0],[worker,lead*(100-prepared)/100,setup/n]]
+  const totals = parts.map((row,i) => ({route:labels[i],cost:row.reduce((sum,x)=>sum+x,0)}))
+  const series = parts.flatMap((row,i) => row.map((cost,j)=>({route:labels[i],type:categories[j],cost}))).filter(d=>d.cost>0)
+  const best = Math.min(...totals.map(d=>d.cost))
+  const winners = totals.filter(d=>Math.abs(d.cost-best)<1e-8)
+  const advantageCents = Math.min(100*lead,100*worker+lead*(100-plain)) - (100*worker+lead*(100-prepared))
+  const minCount = advantageCents > 0 ? Math.floor(100*setup/advantageCents)+1 : Infinity
+  el("cheapest").textContent = (winners.length > 1 ? "Tie" : winners[0].route) + " · " + usd(best) + " each, lowest"
+  el("threshold").textContent = Number.isFinite(minCount) ? "Prep wins at " + minCount.toLocaleString("en-US") + (minCount === 1 ? " change" : " changes") + " or more" : "Prep never costs less than both alternatives"
+  const options = {
+    height:144,marginLeft:86,marginRight:64,marginTop:3,marginBottom:24,
+    color:{domain:categories,legend:true},
+    x:{label:null,domain:[0,Math.max(...totals.map(d=>d.cost))],tickFormat:x=>"$"+x,grid:true,ticks:3},
+    y:{domain:labels,label:null,tickSize:0,padding:.25},
+    marks:[
+      Plot.barX(series,{y:"route",x:"cost",fill:"type",title:d=>d.type+" · "+usd(d.cost),tip:true}),
+      Plot.text(totals,{y:"route",x:"cost",text:d=>usd(d.cost),dx:6,textAnchor:"start",fontWeight:500})
+    ]
+  }
+  if (view) view.update(options)
+  else view = Plot.mount(el("bars"),options)
+}
+function restore(state) {
+  const saved = state?.modelContent?.delegation
+  for (const k of keys) {
+    const node = el(k), v = saved?.[k]
+    node.value = Number.isFinite(v) && v >= Number(node.min) && v <= Number(node.max) ? v : node.defaultValue
+  }
+  render()
+}
+restore(window.openai?.widgetState)
+for (const k of keys) {
+  el(k).addEventListener("input",render)
+  el(k).addEventListener("change",()=>{
+    window.openai?.setWidgetState?.({modelContent:{delegation:read()},privateContent:null}).catch(()=>{})
+  })
+}
+window.addEventListener("openai:set_globals", e=>{
+  const globals=e.detail?.globals
+  if (globals && "widgetState" in globals) restore(globals.widgetState)
+})
+</script>

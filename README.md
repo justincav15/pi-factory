@@ -39,3 +39,4 @@ Tests use temporary Git repositories and Pi's faux provider, never real credenti
 | `factory/` | Factory extension, its launcher logic and tests |
 | `pi-memory/` | Memory extension, its checkout CLI and tests |
 | `setup.sh`, `check.sh` | Install and verify |
+| `docs/` | [Design material](docs/README.md): the original design document, walkthroughs and memory research |

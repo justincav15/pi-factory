@@ -1,0 +1,217 @@
+<div class="viz-dotted-background" id="migration-walkthrough">
+  <section class="run-window" aria-label="Illustrative harness activity">
+    <div class="run-title">
+      <div class="run-kicker"><span class="run-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Software factory<span class="run-sep">/</span>Local demo</div>
+      <h3>Migrate 48 service adapters</h3>
+      <div class="run-sub">Preserve item order and completeness. Hold rollout until the reference passes.</div>
+    </div>
+    <div class="run-picker">
+      <div class="run-options" role="group" aria-label="Select the run">
+        <button type="button" data-run="0" aria-pressed="true">First run</button>
+        <button type="button" data-run="1" aria-pressed="false">Replay with saved test</button>
+      </div>
+      <span class="run-count" aria-live="polite"></span>
+    </div>
+    <div class="run-events"></div>
+    <div class="run-end"><span class="run-success"></span><span>Simulated roles · Executable tests</span></div>
+  </section>
+</div>
+<style>
+#migration-walkthrough {
+  --rw-ink: light-dark(#182f35,#ebf4f4); --rw-muted:light-dark(#53676b,#a8bec1);
+  --rw-line:light-dark(#dbe3e3,#364449); --rw-paper:light-dark(#ffffff,#172226);
+  --rw-bg:light-dark(#f1f5f5,#233237); --rw-hover:light-dark(#f5f8f8,#213035);
+  --rw-ok:light-dark(#056c58,#80dfc5); --rw-block:light-dark(#985015,#ffba82);
+  --rw-warnbg:light-dark(#fff6e9,#352c25); --rw-selected:light-dark(#143e42,#b3e9de);
+  --rw-selected-ink:light-dark(#ffffff,#0d322f);
+  color:var(--rw-ink); font:14px/1.42 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  padding:12px; border-radius:14px; container-type:inline-size;
+}
+#migration-walkthrough * {box-sizing:border-box}
+#migration-walkthrough .run-window {background:var(--rw-paper);border:1px solid var(--rw-line);border-radius:14px;overflow:hidden}
+#migration-walkthrough .run-title {padding:18px 20px 14px}
+#migration-walkthrough .run-kicker {color:var(--rw-muted);display:flex;align-items:center;gap:9px;font-size:12px;letter-spacing:.15px}
+#migration-walkthrough .run-logo {display:grid;grid-template-columns:6px 6px;gap:2px}
+#migration-walkthrough .run-logo i {background:var(--rw-ok);height:6px;border-radius:1px}
+#migration-walkthrough .run-logo i:last-child {opacity:.45}
+#migration-walkthrough .run-sep {opacity:.6}
+#migration-walkthrough h3 {font:620 21px/1.25 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:-.55px;color:var(--rw-ink);margin:10px 0 4px}
+#migration-walkthrough .run-sub {font-size:13px;color:var(--rw-muted)}
+#migration-walkthrough .run-picker,#migration-walkthrough .run-end {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:10px;padding:0 20px 14px}
+#migration-walkthrough .run-picker {border-bottom:1px solid var(--rw-line)}
+#migration-walkthrough .run-options {display:inline-flex;padding:3px;background:var(--rw-bg);border-radius:9px;max-width:100%}
+#migration-walkthrough button {border:0;color:inherit;font:inherit;cursor:pointer;touch-action:manipulation;text-align:left;background:none}
+#migration-walkthrough .run-options button {font-size:12.5px;padding:6px 12px;border-radius:7px;color:var(--rw-muted);text-align:center;font-weight:550}
+#migration-walkthrough .run-options button[aria-pressed=true] {background:var(--rw-selected);color:var(--rw-selected-ink)}
+#migration-walkthrough .run-count {font-size:12.5px;color:var(--rw-muted)}
+#migration-walkthrough .run-event {border-bottom:1px solid var(--rw-line)}
+#migration-walkthrough .run-event button {display:grid;width:100%;align-items:center;gap:12px;padding:10px 20px;grid-template-columns:20px 98px 1fr 16px;line-height:1.4}
+#migration-walkthrough .run-event button:hover {background:var(--rw-hover)}
+#migration-walkthrough .run-number {color:var(--rw-muted);font:11px/1.4 ui-monospace,monospace}
+#migration-walkthrough .run-role {font-size:13px;font-weight:580;color:var(--rw-ok)}
+#migration-walkthrough .run-toggle {display:flex;align-items:center;justify-content:center;font-size:17px;line-height:1;color:var(--rw-muted)}
+#migration-walkthrough .run-extra {padding:0 45px 12px 162px;color:var(--rw-muted);font-size:13px;line-height:1.54}
+#migration-walkthrough .run-event.open {background:var(--rw-hover)}
+#migration-walkthrough .run-event.blocked .run-role {color:var(--rw-block)}
+#migration-walkthrough .run-event.blocked.open,#migration-walkthrough .run-event.blocked.open button:hover {background:var(--rw-warnbg)}
+#migration-walkthrough .run-event.blocked .run-action {font-weight:550}
+#migration-walkthrough .run-event.blocked .run-extra {color:var(--rw-ink)}
+#migration-walkthrough .run-end {font-size:12px;color:var(--rw-muted);padding-block:13px}
+#migration-walkthrough .run-success {font-size:13px;color:var(--rw-ok);font-weight:600}
+@container (max-width:510px) {
+  #migration-walkthrough .run-title {padding:15px 13px 12px}
+  #migration-walkthrough .run-picker,#migration-walkthrough .run-end {padding-inline:13px;gap:7px}
+  #migration-walkthrough .run-options button {font-size:12px;padding:7px 9px}
+  #migration-walkthrough .run-event button {grid-template-columns:18px 1fr 15px;column-gap:6px;row-gap:2px;padding:9px 13px}
+  #migration-walkthrough .run-action {grid-area:2 / 2 / 3 / 3;font-size:13px}
+  #migration-walkthrough .run-toggle {grid-area:1 / 3 / 3 / 4}
+  #migration-walkthrough .run-extra {padding:0 22px 11px 37px;font-size:12.5px}
+}
+@media (pointer:coarse) {#migration-walkthrough button {min-height:44px}}
+</style>
+<script type="module">
+// A scripted role walkthrough with real, in-memory compatibility checks.
+// Run with Node.js. No network, repository changes, packages, or model calls.
+// The replay uses the same draft to isolate the effect of keeping a regression test.
+const services = Array.from({length: 48}, (_, i) => ({
+  name: i === 0 ? "catalog" : "service-" + (i + 1),
+  cursor: i < 45 ? "body" : "header"
+}));
+
+// Expected results are specified independently of the candidate pagination loop.
+const ordinary = {name:"ordinary", pages:[["A"], ["B"]], expected:["A","B"]};
+const terminal = {name:"empty result", pages:[[]], expected:[]};
+const gap = {name:"empty first page", pages:[[], ["A","B"]], expected:["A","B"]};
+const holdout = {name:"empty middle page", pages:[["A"], [], ["C"]], expected:["A","C"]};
+
+function fixture(service, test) {
+  return test.pages.map((items, i) => {
+    const next = i + 1 < test.pages.length ? String(i + 1) : null;
+    return service.cursor === "body" ? {items, next, headers:{}} :
+      {items, headers:{"Next-Cursor": next}};
+  });
+}
+
+function readAll(pages, location, draft) {
+  let token = "0";
+  const items = [];
+  while (token != null) {
+    const page = pages[Number(token)];
+    if (draft && !page.items.length) break; // The deliberate defect in the first draft.
+    items.push(...page.items);
+    token = location === "body" ? page.next : page.headers["Next-Cursor"];
+  }
+  return items;
+}
+
+function check(service, test, draft) {
+  const actual = readAll(fixture(service, test), service.cursor, draft);
+  return {actual, pass:JSON.stringify(actual) === JSON.stringify(test.expected)};
+}
+
+function run(savedTests) {
+  const events = [];
+  const log = (role, action, detail) => events.push({role, action, detail});
+  const known = savedTests.has(gap);
+  const body = services.filter(s => s.cursor === "body").length;
+  log("Lead", "Choose one reference implementation",
+      "Start with catalog. The public result must preserve every item in order. Hold the other 47 until the reference passes.");
+  log("Scout", "Inventory 48 adapters",
+      body + " read the next cursor from the response body. " + (services.length-body) + " use a header. Both can share the same pagination loop.");
+  const pilot = services[0];
+  const visible = [ordinary, terminal, ...savedTests];
+  const passing = visible.filter(t => check(pilot,t,true).pass).length;
+  log("Worker", "Try the first draft",
+      passing + " of " + visible.length + " local checks passed. The draft stops when a page has no items.");
+  // The simulated reviewer supplies a new case. On replay the check is already visible.
+  const evidence = check(pilot, gap, true);
+  if (evidence.pass) throw Error("The first draft was expected to reproduce the defect.");
+  log(known ? "Test runner" : "Reviewer", known ? "Block on the saved test" : "Block rollout with a counterexample",
+      "Page 1 is empty but links to page 2. Expected [A, B]. Received " + JSON.stringify(evidence.actual) + ".");
+  savedTests.add(gap);
+  for (const test of [ordinary,terminal,...savedTests]) {
+    if (!check(pilot,test,false).pass) throw Error("Pilot failed on " + test.name);
+  }
+  log("Worker", "Repair the shared loop",
+      "Stop only when the next cursor is absent. All three reference checks pass.");
+  log("Lead", "Release the remaining adapters",
+      "Use the corrected loop for both formats. Workers may change local mappings. Escalate any third cursor format.");
+  const suite = [ordinary, terminal, ...savedTests, holdout];
+  let passed = 0;
+  for (const service of services) {
+    for (const test of suite) {
+      if (!check(service,test,false).pass) throw Error(service.name + " failed on " + test.name);
+      passed++;
+    }
+  }
+  log("Test runner", "Verify the full batch",
+      passed + " checks passed across " + services.length + " synthetic adapters, including an unseen empty middle page.");
+  return {events,passed,reviewCalls:known ? 0 : 1,workerChecks:visible.length,passing};
+}
+
+function experiment() {
+  const regressions = new Set();
+  return [run(regressions),run(regressions)];
+}
+const element = document.getElementById("migration-walkthrough");
+const runs = experiment();
+const tabs = [...element.querySelectorAll("[data-run]")];
+const logPanel = element.querySelector(".run-events");
+let index = 0, opened = 3;
+function save() {
+  window.openai?.setWidgetState?.({modelContent:{savedRegression:index === 1},privateContent:{opened}}).catch(()=>{});
+}
+function show() {
+  const data = runs[index];
+  tabs.forEach(b=>b.setAttribute("aria-pressed", String(Number(b.dataset.run) === index)));
+  element.querySelector(".run-count").textContent = data.reviewCalls ? "1 independent review" : "Saved test handles this case";
+  element.querySelector(".run-success").textContent = "✓  " + data.passed + " compatibility checks passed";
+  logPanel.replaceChildren();
+  data.events.forEach((event,i)=>{
+    const row=document.createElement("div");
+    row.className="run-event" + (i === 3 ? " blocked" : "") + (opened === i ? " open" : "");
+    const button=document.createElement("button");
+    button.type="button";
+    const id="migration-walkthrough-detail-" + i;
+    button.setAttribute("aria-expanded",String(opened === i));
+    button.setAttribute("aria-controls",id);
+    const action=i===2 ? "First draft · " + data.passing + "/" + data.workerChecks + " local checks passed" : event.action;
+    for (const [css, value] of [["run-number",String(i+1).padStart(2,"0")],["run-role",event.role],["run-action",action],["run-toggle",opened === i ? "−" : "+"]]) {
+      const part=document.createElement("span");
+      part.className=css;
+      part.textContent=value;
+      if (css === "run-toggle") part.setAttribute("aria-hidden","true");
+      button.append(part);
+    }
+    const extra=document.createElement("div");
+    extra.id=id;
+    extra.className="run-extra";
+    extra.hidden=opened !== i;
+    extra.textContent=event.detail;
+    button.addEventListener("click",()=>{
+      opened=opened===i ? -1 : i;
+      show();
+      logPanel.children[i].querySelector("button").focus({preventScroll:true});
+      save();
+    });
+    row.append(button,extra);
+    logPanel.append(row);
+  });
+}
+tabs.forEach(button=>button.addEventListener("click",()=>{
+  index=Number(button.dataset.run);
+  opened=3;
+  show();
+  save();
+}));
+function restoreRun(state) {
+  index=state?.modelContent?.savedRegression===true ? 1 : 0;
+  const n=state?.privateContent?.opened;
+  opened=Number.isInteger(n) && n>=-1 && n<runs[index].events.length ? n : 3;
+  show();
+}
+restoreRun(window.openai?.widgetState);
+window.addEventListener("openai:set_globals",e=>{
+  if(e.detail?.globals && "widgetState" in e.detail.globals) restoreRun(e.detail.globals.widgetState);
+});
+</script>
