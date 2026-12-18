@@ -45,7 +45,7 @@ The two lifetimes matter. Switching the selected Pi branch reconstructs Factory 
 
 Pi selects the agent directory from `--agent-dir`, `PI_CODING_AGENT_DIR` or the default `~/.pi/agent`. Use a separate agent directory for experiments.
 
-- `factory.json` holds Factory profiles, shared paths, optional child concurrency, approved scout search endpoints, the verification timeout and required checks by original checkout root. The selected Pi transcript contains job history. `factory/<session-id>/` holds artifacts, child traces and worktrees.
+- `factory.json` holds Factory profiles, shared paths, optional child concurrency, approved research endpoints, the verification timeout and required checks by original checkout root. The selected Pi transcript contains job history. `factory/<session-id>/` holds artifacts, child traces and worktrees.
 - `memory/config.json` holds the dream model, schedule and context budget. `memory/memory.sqlite` stores the queue, document revisions, search index, chat opt-outs and dream history. Pi's session files remain the raw record.
 - Both extensions use only Pi's public npm exports (`@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`). Bump the pinned versions in [package.json](package.json), then run the checks.
 

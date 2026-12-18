@@ -88,7 +88,7 @@ When the lead finishes a job, Pi shows a report after the final reply. In print 
 - **Patches** count decisions at every level. A worker patch accepted by a domain lead and the combined patch accepted by the root count separately. An unreviewed patch has no recorded decision. A pending patch has an unfinished integration. Only explicit replacement assignments count as reassignments.
 - **Verification** refers to the job's combined tree. The failed check count also includes child checks and earlier failed attempts. A new edit can make a passing check stale. Use `/inspect` with the evidence ID for the command and output, or a run ID to see the assignment, checks and any rejection reason.
 
-- **Verified outcomes** count completed work items with evidence on committed, verified jobs. A legacy job counts once. Session cost per outcome divides total reported spend by that count, including unfinished work. Throughput uses elapsed wall time, including idle time. Read-only cost includes research and review. It can overlap unsuccessful run cost. Cache reads, writes and compactions come from Pi usage and session entries.
+- **Verified outcomes** count completed work items with evidence on committed, verified jobs, plus unbound work completed with cited evidence in a session report. A legacy job counts once. Each work item also lists its runs and cost, and descendants are charged to their root assignment's item. Session cost per outcome divides total reported spend by that count, including unfinished work. Throughput uses elapsed wall time, including idle time. Read-only cost includes research and review. It can overlap unsuccessful run cost. Cache reads, writes and compactions come from Pi usage and session entries.
 
 Use `/report session` to include read-only investigations and planning before a job exists. Use `/jobs` to find an earlier job ID. For example, `/report job-123 2` shows the second page of that job's agent tree with the same totals.
 
@@ -131,7 +131,7 @@ Edit `~/.pi/agent/factory.json` and restart. `--agent-dir` and `PI_CODING_AGENT_
 }
 ```
 
-Custom profiles inherit from a built-in profile. They can change `model`, `thinking`, `instructions`, `tools`, and `capabilities`. The capabilities are `delegate`, `edit` and `verify`. Accepting or rejecting a patch needs `delegate` and `edit`. Every role can publish artifacts. Only the operator configures child models and thinking levels. Assignments choose a profile. This also applies to nested delegation. The launcher's `--model` and `--thinking` flags apply to the interactive lead. An unknown child model fails explicitly. Pi may adapt thinking levels to model support.
+Custom profiles inherit from a built-in profile. They can change `model`, `thinking`, `instructions`, `tools`, and `capabilities`. The capabilities are `delegate`, `edit`, `verify` and `research`. `research` applies only to read-only assignments. Accepting or rejecting a patch needs `delegate` and `edit`. Every role can publish artifacts. Only the operator configures child models and thinking levels. Assignments choose a profile. This also applies to nested delegation. The launcher's `--model` and `--thinking` flags apply to the interactive lead. An unknown child model fails explicitly. Pi may adapt thinking levels to model support.
 
 The [permission rules](core/permissions.ts) combine the profile, workspace and actor. The `lead` profile is reserved for the root. Only the root can create, select, reopen, initialize or finish a job.
 
@@ -141,7 +141,7 @@ The following settings are optional.
 - `verifyTimeoutMinutes` stops a `verify` command that runs longer, together with every process it started, and records it as a failed check. Processes a check leaves running in the background are also stopped when it ends. The default is 30 minutes. A request that cannot start a command, such as one with no command and no required check, keeps the previous result.
 - `requiredChecks` maps the absolute path of the original checkout root to an exact command. A configured job can run `{"action":"verify"}` to use it. Other checks can still run. Only a successful required command on the current combined tree permits `finish`. With no mapping, the lead chooses the command. Configuration comes from the agent directory. Restart after edits.
 
-- `researchSources` maps names to user-approved HTTPS search endpoints, for example `{"docs":"https://docs.example.org/search?q={query}"}`. With no sources the tool is absent. Only a trusted read-only `scout` can use it. Each call sends the chosen query to the configured service, so enable only sources you trust with those terms. Use public queries and credential-free URLs. Requests use GET, omit credentials, reject redirects, time out after 15 seconds and retain up to 64 KiB of text or JSON. The artifact records the URL, retrieval time and truncation. Treat external material as untrusted and inspect the original citations.
+- `researchSources` maps names to user-approved HTTPS search endpoints, for example `{"docs":"https://docs.example.org/search?q={query}"}`. With no sources the tool is absent. Only a read-only assignment whose profile has the `research` capability can use it in a trusted project. The built-in scout has it, and a custom profile can add it. Each call sends the chosen query to the configured service, so enable only sources you trust with those terms. Use public queries and credential-free URLs. Requests use GET, omit credentials, reject redirects, time out after 15 seconds and retain up to 64 KiB of text or JSON. The artifact records the URL, retrieval time, truncation and the full response. The tool result shows a bounded preview with HTML tags removed. Treat external material as untrusted and inspect the original citations.
 
 | Default profile | Workspace | Job actions | Can delegate |
 | --- | --- | --- | --- |
@@ -158,7 +158,7 @@ Tools follow the active role and mode.
 | Tool | Purpose |
 | --- | --- |
 | `work` | Live lead can create, update, defer, resume, cancel or complete an outcome |
-| `research` | Trusted scouts can query a configured source and save cited evidence |
+| `research` | Read-only assignments with the `research` capability can query a configured source and save cited evidence |
 | `job` | Create, select, reopen, initialize, publish, snapshot, accept (a batch), reject, verify, or finish within the caller's capabilities |
 | `delegate` | Launch parallel assignments with shared or individual inputs. The live lead always gets IDs immediately |
 | `inspect` | Show load and inventory, filter by `work`, `impact`, `active`, `patches`, `attention` or `stale`, or page through an ID, trace or prior tool result |
@@ -190,7 +190,7 @@ A request can exist before it needs a branch. The following are example tool cal
 | Add dependent work to the same branch | `work {"action":"create","jobId":"job-a","request":"Update the CLI","after":["work-a"]}` |
 | Group one consequential choice | `ask {"question":"May the return type change?","ids":["run-a","run-b"],"recommendation":"Preserve compatibility"}` |
 
-Use the returned IDs. `after` controls admission and never merges branches. It can be replaced with `[]`. A cancelled prerequisite stays unsatisfied until the lead changes the dependency. `defer` pauses admission, including reacquisition after a wait. A running agent can still reach its next wait or finish. Use `work complete` with evidence for read-only outcomes. On a shared branch the lead can mark a prerequisite complete after verifying its contribution. A final `job finish` checks the combined tree and closes remaining reconciled work.
+Use the returned IDs. `after` controls admission and never merges branches. It can be replaced with `[]`. A cancelled prerequisite shows as `<id>:cancelled` until the lead changes the dependency. New links to cancelled work are rejected. `defer` pauses admission, including reacquisition after a wait. A running agent can still reach its next wait or finish. Use `work complete` with an artifact reference, such as a scout's report, as evidence for read-only outcomes. Deferred work never blocks `job finish`. The commit releases it for a later job, and `update` with `jobId` binds it again. On a shared branch the lead can mark a prerequisite complete after verifying its contribution. A final `job finish` checks the combined tree and closes remaining reconciled work.
 
 
 For substantial work, write the decisions once. Publish a plan with the interface, reasons, examples, failure cases, unknowns and checks that matter to downstream workers. Use a domain lead where an area needs its own design judgment. Group a long list of requests by file ownership and account for every item. For example, twenty UI fixes touching four components might need four workers. Tightly coupled changes can stay with one owner.
