@@ -177,8 +177,21 @@ export class SessionState {
 		// Keep Pi history separate from the live objects returned to tool handlers.
 		this.append(structuredClone(change));
 		this.reduce(change);
-		for (const listener of this.listeners) listener(change);
+		// The change is durable and applied. An observer must not make the writer believe it failed.
+		let failure: { error: unknown } | undefined;
+		for (const listener of this.listeners) {
+			try {
+				listener(change);
+			} catch (error) {
+				if (this.onObserverError) this.onObserverError(error);
+				else failure ??= { error };
+			}
+		}
+		if (failure) throw failure.error;
 	}
+
+	/** Report observer failures. Without a handler, the first one reaches the writer after every observer ran. */
+	onObserverError?: (error: unknown) => void;
 
 	/** Observe recorded changes after they are persisted and applied. Replay notifies nobody. */
 	subscribe(listener: (change: Change) => void) {

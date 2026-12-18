@@ -128,7 +128,7 @@ export function inspect(
 	actor: string,
 	key?: string,
 	trace = false,
-	filter?: "active" | "stale" | "patches" | "attention" | "work" | "impact",
+	filter?: "active" | "stale" | "patches" | "attention" | "work" | "impact" | "all",
 	paths?: string[],
 ) {
 	if (actor === LEAD) {
@@ -165,13 +165,37 @@ export function inspect(
 		if (filter === "attention") return agents.filter(needsAttention);
 		if (filter === "active") return agents.filter((agent) => !state.run(agent.id).result);
 		if (actor !== LEAD) return agents;
+		if (filter === "all")
+			return {
+				active: state.activeJobId,
+				jobs: [...state.jobs.values()],
+				work: workView(state),
+				decisions: pendingDecisions(state),
+				agents,
+				artifacts: artifactList(state),
+			};
+		// The default stays proportional to unfinished work, however long the session has run.
+		const open = [...state.jobs.values()].filter((job) => !job.commit);
+		const current = agents.filter((agent) => outstanding(state.run(agent.id)));
+		const artifacts = artifactList(state).filter((a) => !a.job || open.some((job) => job.id === a.job));
 		return {
 			active: state.activeJobId,
-			jobs: [...state.jobs.values()],
+			jobs: open.map(({ id, objective, branch, check }) => ({
+				id,
+				objective: brief(objective, 140),
+				branch,
+				check: check && { passed: check.passed, evidence: check.evidence },
+			})),
 			work: workView(state),
 			decisions: pendingDecisions(state),
-			agents,
-			artifacts: artifactList(state),
+			agents: current,
+			artifacts: artifacts.slice(-20),
+			omitted: {
+				finishedJobs: state.jobs.size - open.length,
+				settledAgents: agents.length - current.length,
+				artifacts: state.latest.size - Math.min(artifacts.length, 20),
+				more: 'Use filter "all" for the complete inventory, or inspect an ID.',
+			},
 		};
 	}
 	if (state.artifacts.has(key)) {
@@ -184,16 +208,19 @@ export function inspect(
 	return { ...run, currentInputs: currentInputs(run), stale: state.staleInputs(currentInputs(run)) };
 }
 
+/** Live, uncollected, mid-integration or awaiting the lead's decision on its patch. */
+function outstanding(run: Run) {
+	return (
+		!run.result ||
+		!!run.pending ||
+		(run.parent === LEAD && (!run.delivered || (!!run.candidate && !run.integrated && !run.rejection)))
+	);
+}
+
 /** Only unfinished work and pointers to current decisions need to survive context compaction. */
 export function continuation(state: SessionState) {
 	const job = state.activeJobId ? state.job() : undefined;
-	const live = [...state.runs.values()].filter(
-		(run) =>
-			!run.result ||
-			run.pending ||
-			(!run.delivered && run.parent === LEAD) ||
-			(run.candidate && !run.integrated && !run.rejection && run.parent === LEAD),
-	);
+	const live = [...state.runs.values()].filter(outstanding);
 	const plans = [...state.latest.values()].filter(
 		(artifact) => artifact.job === state.activeJobId && artifact.kind === "plan",
 	);

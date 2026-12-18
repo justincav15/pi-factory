@@ -461,3 +461,31 @@ test("a live job shares its requirements with its work, and quick actions answer
 	);
 	assert.deepEqual(verifications, [{ job: created.id, command: "true", passed: true, operation: queued.id }]);
 });
+
+test("the default inventory stays proportional to outstanding work, and observers cannot fail a write", async (t) => {
+	const { factory } = await fixture(t, [], live);
+	const { state } = factory;
+	const done = await factory.delegate(LEAD, scout);
+	await factory.collect(LEAD);
+	const failures: unknown[] = [];
+	state.subscribe(() => {
+		throw new Error("observer");
+	});
+	state.onObserverError = (error) => failures.push(error);
+	const job = await jobs.create(factory, { objective: "Open" });
+	assert.equal(failures.length > 0, true);
+	assert.equal(state.job(job.id).objective, "Open");
+	const view = inspect(state, LEAD) as {
+		agents: { id: string }[];
+		jobs: unknown[];
+		omitted: { settledAgents: number };
+	};
+	assert.deepEqual(view.agents, []);
+	assert.equal(view.omitted.settledAgents, 1);
+	assert.equal(view.jobs.length, 1);
+	const all = inspect(state, LEAD, undefined, false, "all") as { agents: { id: string }[] };
+	assert.deepEqual(
+		all.agents.map((a) => a.id),
+		[done],
+	);
+});

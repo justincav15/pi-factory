@@ -115,8 +115,8 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 				.join("\n\n") || "No pending decisions.",
 	);
 	command("answer", "Answer a grouped decision", async (factory, args) => {
-		const [id, ...words] = args.split(/\s+/);
-		const result = await factory.work.answer(id, words.join(" "));
+		const [id, text] = splitFirst(args);
+		const result = await factory.work.answer(id, text);
 		pi.sendMessage(
 			{
 				customType: "factory.answer",
@@ -134,9 +134,9 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 		inspect(factory.state, LEAD, id || undefined),
 	);
 	command("message", "Steer a live assignment. Use /answer for pending decisions", async (factory, args) => {
-		const [id, ...words] = args.split(/\s+/);
-		if (!words.length) throw new Error("Usage: /message <id> <text>");
-		const outcome = await factory.message(LEAD, id, words.join(" "));
+		const [id, text] = splitFirst(args);
+		if (!text) throw new Error("Usage: /message <id> <text>");
+		const outcome = await factory.message(LEAD, id, text);
 		return outcome === "answered" ? `Answered ${id}` : "Steering queued.";
 	});
 	command("cancel", "Cancel a work item, operation or assignment subtree", async (factory, id) => {
@@ -157,6 +157,12 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 		const left = result.kept.length ? `\nKept:\n${rows(result.kept)}` : "";
 		return `Removed ${count(result.removed)}:\n${rows(result.removed)}${left}`;
 	});
+}
+
+/** The leading ID, then the rest verbatim so multi-line answers keep their formatting. */
+function splitFirst(args: string) {
+	const id = args.split(/\s/, 1)[0];
+	return [id, args.slice(id.length).trim()] as const;
 }
 
 function count(items: Worktree[]) {

@@ -161,7 +161,7 @@ Tools follow the active role and mode.
 | `research` | Read-only assignments with the `research` capability can query a configured source and save cited evidence |
 | `job` | Create, select, reopen, initialize, publish, snapshot, accept (a batch), reject, verify, or finish within the caller's capabilities |
 | `delegate` | Launch parallel assignments with shared or individual inputs. The live lead always gets IDs immediately |
-| `inspect` | Show load and inventory, filter by `work`, `impact`, `active`, `patches`, `attention` or `stale`, or page through an ID, trace or prior tool result |
+| `inspect` | Show load and outstanding work (open jobs, live or undecided agents, recent artifacts and omitted counts), filter by `work`, `impact`, `active`, `patches`, `attention`, `stale` or `all`, or page through an ID, trace or prior tool result |
 | `await_results` | Poll at the live lead. Other parents can wait for selected children, any result or all results. Returns early when a child asks a question |
 | `ask` | A child waits for its parent. A live root records a question for you and keeps working |
 | `message` | Answer a waiting direct child, grant it revised inputs or steer a running descendant |

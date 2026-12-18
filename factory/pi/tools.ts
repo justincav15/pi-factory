@@ -51,11 +51,13 @@ function inspectTool(getFactory: GetFactory, actor: string) {
 		name: "inspect",
 		label: "Inspect",
 		description:
-			"Inspect load, filtered agents, an ID, artifact@revision, child trace or toolCallId. work lists open outcomes and decisions. impact finds affected owners by paths, work ID or artifact. Offset and limit are characters.",
+			"Inspect load and outstanding work, filtered agents, an ID, artifact@revision, child trace or toolCallId. work lists open outcomes and decisions. impact finds affected owners by paths, work ID or artifact. all lists everything. Offset and limit are characters.",
 		parameters: Type.Object({
 			id: optionalString,
 			filter: Type.Optional(
-				Type.Enum(["active", "stale", "patches", "attention", "work", "impact"] as const, { type: "string" }),
+				Type.Enum(["active", "stale", "patches", "attention", "work", "impact", "all"] as const, {
+					type: "string",
+				}),
 			),
 			paths: Type.Optional(Type.Array(Type.String())),
 			trace: Type.Optional(Type.Boolean()),

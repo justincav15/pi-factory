@@ -35,6 +35,9 @@ export function startSession(
 			change,
 		),
 	);
+	state.onObserverError = (error) => {
+		if (ctx.hasUI) ctx.ui.notify(`Factory status update failed. Work continues. ${error}`, "warning");
+	};
 	const notices = live ? notifications(pi, state) : undefined;
 	if (notices) state.subscribe(notices.changed);
 	state.subscribe((change) => {
