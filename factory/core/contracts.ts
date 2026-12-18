@@ -1,7 +1,7 @@
 // The tool schemas are both the model's contract and the source of the TypeScript types.
 import { randomUUID } from "node:crypto";
 import { type Static, Type } from "typebox";
-import { type AgentProfile, THINKING_LEVELS } from "./config.ts";
+import type { AgentProfile } from "./config.ts";
 
 export const FACTORY_ENTRY = "factory.v1";
 export const LEAD = "lead";
@@ -11,32 +11,31 @@ function notes(description: string) {
 	return Type.Optional(Type.Array(Type.String({ pattern: "\\S" }), { description }));
 }
 
-export const assignmentSchema = Type.Object({
-	profile: Type.String(),
-	objective: Type.String(),
-	inputs: notes("Exact artifact revisions to share, e.g. a-123@2."),
-	decisions: notes("Settled choices to implement."),
-	references: notes("Relevant paths, symbols or examples. Does not grant write access."),
-	constraints: notes("Requirements and boundaries to preserve."),
-	acceptance: notes("Observable outcomes or commands to check."),
-	escalateIf: notes("Situations where the child must ask before deciding."),
-	reassigns: Type.Optional(
-		Type.String({ pattern: "\\S", description: "Previous direct run ID this assignment replaces." }),
-	),
-	scope: Type.Optional(
-		Type.Array(Type.String(), { description: "Allowed repository-relative files or directories, no globs." }),
-	),
-	workspace: Type.Optional(Type.Enum(["read", "snapshot", "edit"] as const, { type: "string" })),
-	model: Type.Optional(
-		Type.String({ description: "One-off provider/model override. Omit to use the profile default." }),
-	),
-	thinking: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string" })),
-});
+export const assignmentSchema = Type.Object(
+	{
+		profile: Type.String(),
+		objective: Type.String(),
+		inputs: notes("Exact artifact revisions to share, e.g. a-123@2."),
+		decisions: notes("Current design choices. Challenge with evidence."),
+		references: notes("Relevant paths, symbols or examples. Does not grant write access."),
+		constraints: notes("Requirements and boundaries to preserve."),
+		acceptance: notes("Observable outcomes or commands to check."),
+		escalateIf: notes("Situations where the child must ask before deciding."),
+		reassigns: Type.Optional(
+			Type.String({ pattern: "\\S", description: "Previous direct run ID this assignment replaces." }),
+		),
+		scope: Type.Optional(
+			Type.Array(Type.String(), { description: "Allowed repository-relative files or directories, no globs." }),
+		),
+		workspace: Type.Optional(Type.Enum(["read", "snapshot", "edit"] as const, { type: "string" })),
+	},
+	{ additionalProperties: false },
+);
 
 export type Assignment = Static<typeof assignmentSchema>;
 
 export const questionSchema = Type.Object({
-	question: Type.String({ pattern: "\\S", description: "The decision needed and why it is outside your contract." }),
+	question: Type.String({ pattern: "\\S", description: "Decision needed, with evidence and impact." }),
 	options: Type.Optional(Type.Array(Type.String({ pattern: "\\S" }), { description: "Concrete choices." })),
 	recommendation: Type.Optional(Type.String({ description: "Your preferred answer and its trade-off." })),
 });
@@ -105,12 +104,21 @@ export type Job = Readonly<{
 	base: string;
 	cwd: string;
 	requirements: ArtifactRef;
+	repositoryRoot?: string;
 	check?: Check;
 	commit?: string;
 }>;
 
 /** A point-in-time record. Read the current version by ID after any await. */
 export type Run = Readonly<{
+	/** Batch timing and slot state are optional in older journals. */
+	batch?: string;
+	dispatchedAt?: number;
+	phase?: "queued" | "running" | "waiting";
+	queuedAt?: number;
+	queueMs?: number;
+	/** New pins and their rationale. Original inputs remain readable. */
+	grants?: readonly { inputs: ArtifactRef[]; message: string }[];
 	id: string;
 	parent: string;
 	job?: string;
@@ -138,6 +146,15 @@ export type Run = Readonly<{
 	delivered?: boolean;
 }>;
 
+/** The last grant for an artifact supersedes the initial pin for subsequent work. */
+export function currentInputs(run: Run): ArtifactRef[] {
+	if (!run.grants?.length) return run.assignment.inputs;
+	const revisions = new Map<string, ArtifactRef>();
+	for (const grant of run.grants) for (const ref of grant.inputs) revisions.set(ref.split("@")[0], ref);
+	const unchanged = run.assignment.inputs.filter((ref) => !revisions.has(ref.split("@")[0]));
+	return [...unchanged, ...revisions.values()];
+}
+
 /** Each Pi entry replaces one record. Replay only the selected Pi session branch. */
 export type Change =
 	| { kind: "run"; value: Run }
@@ -161,4 +178,21 @@ export function agentResult(status: AgentResult["status"], summary: string): Age
 export function openQuestion(run: Run): Question | undefined {
 	const last = run.questions.at(-1);
 	return !run.result && last && last.answer === undefined ? last : undefined;
+}
+
+/** Live phase, or the result once recorded. An open question reads as waiting even while the run holds a slot. */
+export function runStatus(run: Run): AgentResult["status"] | NonNullable<Run["phase"]> {
+	return run.result?.status ?? (openQuestion(run) ? "waiting" : (run.phase ?? "running"));
+}
+
+/** The parent's decision on a candidate. Acceptance and rejection exclude each other. */
+export function patchDisposition({
+	integrated,
+	rejection,
+	pending,
+}: Pick<Run, "integrated" | "rejection" | "pending">) {
+	if (integrated) return "accepted";
+	if (rejection) return "rejected";
+	if (pending) return "pending";
+	return "unreviewed";
 }

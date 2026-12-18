@@ -87,7 +87,11 @@ function forget(store: Repository, scope: string, id: string, doc?: Document) {
 	for (const source of sources) store.erase(scope, source);
 	// Other claims supported by the same episode should become unsearchable too.
 	for (const item of store.list(scope)) {
-		if (item.evidence.some((source) => sources.has(source))) {
+		if (
+			item.status !== "retired" &&
+			item.status !== "review" &&
+			item.evidence.some((source) => sources.has(source))
+		) {
 			store.save({ ...item, status: "review", updated: Date.now(), revision: item.revision + 1 });
 		}
 	}

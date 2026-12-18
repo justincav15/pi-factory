@@ -1,6 +1,6 @@
 # Pi Memory
 
-Pi Memory is a standalone Pi extension. It gives a chat a small set of current facts, a directory of topics and procedures, and a way to look up supporting evidence. It learns from your chats and curates itself: no approvals and no "remember this" needed. It works in plain Pi and in Pi Factory. Use Node 24 with SQLite FTS5 and Pi 1.10.0 or a compatible version.
+Pi Memory is a standalone Pi extension. It surfaces a small set of essential facts and makes other observations, procedures and possible improvements searchable. It works in plain Pi and Pi Factory. Use Node 24 with SQLite FTS5 and Pi 1.10.0 or a compatible version.
 
 The [maintainer guide](ARCHITECTURE.md) follows one fact through capture, both dream passes and recall. It maps the source files to storage, policy and tests.
 
@@ -44,7 +44,7 @@ Local capture, recall and explicit edits work before you configure a provider. *
 /memory dream
 ```
 
-Replace `provider/model` with the exact Pi model ID. The default interval is six hours. The configuration command validates the model and installs one Linux systemd user timer per agent directory. The timer checks every 15 minutes. The check exits before launching Pi when no project has due work. Normal chat runs never wait for the timer. Each run drains every eligible pending episode of a project in groups of 12, so the backlog never grows across runs. Episodes that arrive during a run wait for the next one. A failed batch stops the run, keeps its evidence and the previous published version.
+Replace `provider/model` with the exact Pi model ID. The default interval is six hours. The configuration command validates the model and installs one Linux systemd user timer per agent directory. The timer checks every 15 minutes. The check exits before launching Pi when no project has due work. Normal chat runs never wait for the timer. Each run drains every eligible pending episode of a project in groups of 12, so the backlog never grows across runs. Episodes that arrive during a run wait for the next one. A failed batch stops the run, keeps its evidence and the previous published version. A batch whose model output is rejected three times is quarantined and counted in `/memory status`, so it cannot block later evidence.
 
 Use `/memory configure provider/model 6 --manual` for manual dreams only, including on systems without systemd. Use `/memory unschedule` to remove an installed timer before moving or removing the package. A scheduled run needs Pi credentials available to the user service and a provider available to headless Pi without auxiliary extensions. The model adapter never silently substitutes the chat model. A manual dream bypasses the clock and still requires eligible evidence.
 
@@ -72,13 +72,15 @@ A shared copy is independent. To forget it, address `personal/<id>` explicitly. 
 
 ## How the three tiers work
 
-1. **Primary memory** is appended to the system prompt of every turn. A small set of topic references determines essential facts. The remaining lines describe available topics and skills. The default limit is 1,500 estimated tokens using Pi's four-character heuristic. Overflow stays searchable. A correction or retirement changes the next projection.
-2. **Refined memory** contains factual bullets and conditional playbooks with steps, checks and exceptions. The agent can request a document through `memory_search` and `memory_read`. The result is ordinary tool output: it stays in context until compaction and is saved in the Pi session file like any other tool result. Playbooks grant no permissions.
-3. **Episodic memory** uses Pi's existing sessions as original evidence. The local index holds references, short user and assistant excerpts, matching checks and IDs of recalled revisions. It excludes hidden reasoning, raw tool output and the injected directory. Common credentials are redacted on a best-effort basis. Switch off before sensitive work.
+1. **Primary memory** adds essential facts and a lookup hint to outgoing requests in enabled chats. The default budget is 512 estimated tokens at four characters per token. An existing `primaryTokenBudget` setting takes precedence. Automatic context stays out of the session file. Corrections, retirement and deletion take effect on the next request.
+2. **Refined memory** holds attributed observations, hypotheses and conditional playbooks. Use `memory_search` and `memory_read` for details. Explicit reads become ordinary tool results saved in the session. Playbooks grant no permissions.
+3. **Episodic memory** indexes short user and assistant excerpts, checks and IDs of recalled revisions. It omits hidden reasoning, raw tool output and automatic memory. Redaction of common credentials is best effort. Switch off before sensitive work.
 
-A dream first proposes changes against current documents. It is told to keep only durable, high-value knowledge: conventions, architecture facts, non-obvious pitfalls, stated decisions and procedures that worked. Code validates the operation, fields, redaction and that evidence comes from the batch. Valid proposals publish immediately. A playbook whose own command still fails at the end of a turn is suspended (`review`) and hidden until new evidence relearns it. A failure followed by a pass in the same turn is ordinary development and suspends nothing. Manual decisions (`remember`, `correct`, `approve`, `rollback`) are never changed by a dream.
+A dream considers user statements, the assistant’s account and recorded check outcomes separately. User decisions take priority. A job’s design stays with the job. Reusable lessons can explain the conditions behind a choice, conflicting evidence and what to test next. For example, a pagination incident might suggest testing empty pages with a cursor. It does not establish a universal rule for every API.
 
-The second pass curates. It sees each automatic document with its age, how often agents read it recently and whether it is already essential. It chooses which topics deserve primary space and retires up to eight documents that are wrong, obsolete, duplicated or unused. Knowledge learned in the same batch cannot be retired yet. Retired documents keep their history, so `/memory rollback` restores one. It cannot invent free-form facts. Code builds the directory. A transaction commits revisions, the primary selection and queue acknowledgements together. A recoverable lease prevents concurrent dreams from publishing the same work.
+The first pass proposes revisions. Code validates fields, redaction and citations. A `user` fact must quote a sentence or line from the cited user text. A `check` fact names an actual passing command. A failed final result suspends a matching automatic check or procedure for review. A failure followed by a pass within the same turn is ordinary development. Manual decisions from `remember`, `correct`, `approve` and `rollback` stay protected.
+
+The second pass considers age, reads and prior selection. It can select up to 16 eligible automatic topics and retire up to eight stale documents. Fresh revisions survive that batch. Approved topics remain pinned. Among automatic documents, only user quotes and verified pass records can enter primary facts. Observations, hypotheses, approaches and older automatic documents without attribution remain available by lookup. Retired documents keep their history. A transaction commits revisions, selection and queue acknowledgements together.
 
 The model can make mistakes. An observed pass establishes a result in that environment and does not prove general safety. Treat memory as evidence and recheck current conditions. Project and child filters apply to memory tools. A process with shell access can still reach local files.
 
@@ -95,7 +97,7 @@ The extension entry point in [index.ts](index.ts) owns the chat switch and Pi li
 | [Pi integration](src/pi/tools.ts) | Read-only lookup tools, the model adapter and the timer |
 | [Optional Factory bridge](src/pi/factory.ts) | Verification events, and lookup tools plus primary text for a child's system prompt, matched to its assignment |
 
-The package imports no Factory modules. Factory children see only matching published project documents. They cannot query personal memory or episodes through these tools. The underlying Factory loads and runs independently when the sibling package is absent.
+The package imports no Factory modules. Factory children get up to 192 estimated tokens, or the configured budget if lower. They see matching published project facts and document IDs selected from their objective and scope. Lookup tools are limited to those IDs and exclude personal memory and episodes. The underlying Factory loads and runs independently when the sibling package is absent.
 
 Pi Memory stores `config.json` and `memory.sqlite` under `<agent-dir>/memory/`. The default agent directory is `~/.pi/agent`. Git worktrees share the canonical Git common directory as their project key. Other folders use their canonical path. The settings file accepts `dreamModel`, `intervalHours`, `primaryTokenBudget` and `scheduled`. Configuration through the command also manages the timer. To remove the local package from plain Pi, run `pi remove /absolute/path/to/pi-memory` after unscheduling.
 

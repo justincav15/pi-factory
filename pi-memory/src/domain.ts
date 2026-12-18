@@ -33,7 +33,18 @@ export type Knowledge =
 
 export type Status = "candidate" | "published" | "review" | "retired";
 
-export interface Document {
+// Older automatic revisions have no attribution and stay available through explicit lookup.
+export type Basis = "user" | "check" | "observation" | "approach" | "hypothesis";
+
+export interface Attribution {
+	basis: Basis;
+	context?: string;
+	alternative?: string;
+	// The literal command behind a pass, or the procedure's verification command.
+	check?: string;
+}
+
+export interface Document extends Partial<Attribution> {
 	id: string;
 	scope: string;
 	revision: number;
@@ -41,10 +52,12 @@ export interface Document {
 	knowledge: Knowledge;
 	status: Status;
 	evidence: string[];
-	// The exact check used to corroborate an automatically learned procedure.
-	check?: string;
 	approved: boolean;
 	updated: number;
+}
+
+export function primaryEligible(doc: Document) {
+	return doc.knowledge.kind === "topic" && (doc.approved || doc.basis === "user" || doc.basis === "check");
 }
 
 export interface Primary {

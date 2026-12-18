@@ -95,14 +95,19 @@ export default function memoryExtension(pi: ExtensionAPI) {
 	pi.on("session_shutdown", closeChat);
 
 	// Primary memory is part of every turn's system prompt. Lookups stay in the transcript until compaction.
-	pi.on("before_agent_start", (event, ctx) => {
+	pi.on("before_agent_start", (_event, ctx) => {
 		active = undefined;
 		if (!host || !enabled()) return;
 		const turn: Turn = { start: ctx.sessionManager.getLeafId(), checks: [], used: new Set() };
 		const reader = { project: host.project };
 		active = { turn, lookup: { host, reader, used: turn.used } };
-		const primary = primaryText(host, reader);
-		return primary ? { systemPrompt: `${event.systemPrompt}\n\n${primary}` } : undefined;
+	});
+	pi.on("context_with_system", (event) => {
+		if (!host || !active || !enabled()) return;
+		const primary = primaryText(host, active.lookup.reader);
+		const [head, ...rest] = event.messages;
+		if (primary && head?.role === "system")
+			return { messages: [{ ...head, sections: { ...head.sections, memory: primary } }, ...rest] };
 	});
 	pi.on("agent_settled", (event, ctx) => {
 		const file = ctx.sessionManager.getSessionFile();

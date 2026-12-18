@@ -1,5 +1,5 @@
 // Shape exactly what each model call can see. Validate each response before it reaches publication.
-import type { Document, Episode } from "../domain.ts";
+import { type Document, type Episode, primaryEligible } from "../domain.ts";
 import { consolidate, curation } from "./prompts.ts";
 import { type Curation, parseChanges, parseCuration } from "./validation.ts";
 
@@ -8,15 +8,17 @@ type Ask = (prompt: string, input: unknown) => Promise<string>;
 /** Omit transcript paths, session IDs, job IDs and personal references. */
 export async function proposeChanges(current: Document[], batch: Episode[], ask: Ask) {
 	const proposal = await ask(consolidate, {
-		episodes: batch.map(({ id, text, checks, used }) => ({
+		episodes: batch.map(({ id, text, userText, checks, used }) => ({
 			id,
-			text,
+			userText,
+			// Older episodes lacking separate user text can only support observations.
+			assistantText: userText === undefined ? text : text.slice(`User\n${userText}\nResponse\n`.length),
 			checks: checks.map(({ command, passed }) => ({ command, passed })),
 			used: used.filter((ref) => !ref.startsWith("personal/")),
 		})),
 		documents: related(current, batch),
 	});
-	return parseChanges(proposal, new Set(batch.map((episode) => episode.id)));
+	return parseChanges(proposal, batch);
 }
 
 // Include recent matching documents, bounded independently of the size of the library.
@@ -36,6 +38,9 @@ function related(docs: Document[], batch: Episode[]) {
 			id: doc.id,
 			summary: doc.summary,
 			knowledge: doc.knowledge,
+			basis: doc.basis,
+			context: doc.context,
+			alternative: doc.alternative,
 			status: doc.status,
 			approved: doc.approved,
 		}));
@@ -59,6 +64,7 @@ export async function curate(
 		.filter((doc) => !doc.approved)
 		.sort(
 			(a, b) =>
+				Number(b.basis === "user") - Number(a.basis === "user") ||
 				Number(previous.includes(b.id)) - Number(previous.includes(a.id)) ||
 				(reads.get(b.id) ?? 0) - (reads.get(a.id) ?? 0) ||
 				b.updated - a.updated,
@@ -71,6 +77,9 @@ export async function curate(
 			kind: doc.knowledge.kind,
 			summary: doc.summary,
 			knowledge: doc.knowledge,
+			basis: doc.basis,
+			context: doc.context,
+			alternative: doc.alternative,
 			ageDays: Math.floor((now - doc.updated) / dayMs),
 			reads: reads.get(doc.id) ?? 0,
 			essential: previous.includes(doc.id),
@@ -79,5 +88,9 @@ export async function curate(
 	const topics = new Set(automatic.filter((doc) => doc.knowledge.kind === "topic").map((doc) => doc.id));
 	const { essentials, retire } = parseCuration(response, topics, new Set(automatic.map((doc) => doc.id)));
 	// Knowledge learned in this batch has not been tried yet. A later dream can still retire it.
-	return { essentials: [...pinned, ...essentials], retire: retire.filter((id) => !fresh.has(id)) };
+	const eligible = new Map(automatic.filter(primaryEligible).map((doc) => [doc.id, doc.basis]));
+	const selected = essentials
+		.filter((id) => eligible.has(id))
+		.sort((a, b) => Number(eligible.get(b) === "user") - Number(eligible.get(a) === "user"));
+	return { essentials: [...pinned, ...selected], retire: retire.filter((id) => !fresh.has(id)) };
 }

@@ -1,36 +1,60 @@
 // The same policy drives Pi's tool list and the checks before a job operation runs.
 
-import { type AgentProfile, type Capability, isModelName, type Profiles } from "./config.ts";
+import type { AgentProfile, Capability, Profiles } from "./config.ts";
 import { type Assignment, LEAD } from "./contracts.ts";
 
 interface JobRule {
-	action: string;
-	leadOnly: boolean;
+	leadOnly?: boolean;
 	requires: readonly Capability[];
+	fields: readonly string[];
+	help: string;
 }
 
-// A domain lead has its own worktree. Only the root can switch jobs or commit a task branch.
-// Accepting a patch needs both delegation (it has children) and an editable worktree to apply it to.
-const jobRules = [
-	{ action: "select", leadOnly: true, requires: [] },
-	{ action: "create", leadOnly: true, requires: ["edit"] },
-	{ action: "reopen", leadOnly: true, requires: ["edit"] },
-	{ action: "finish", leadOnly: true, requires: ["edit"] },
-	{ action: "init", leadOnly: true, requires: ["edit"] },
-	{ action: "publish", leadOnly: false, requires: [] },
-	{ action: "snapshot", leadOnly: false, requires: ["edit"] },
-	{ action: "accept", leadOnly: false, requires: ["delegate", "edit"] },
-	{ action: "reject", leadOnly: false, requires: ["delegate", "edit"] },
-	{ action: "verify", leadOnly: false, requires: ["verify"] },
-] as const satisfies readonly JobRule[];
-
-export type JobAction = (typeof jobRules)[number]["action"];
+// Share the action contract with the Pi adapter. The host still checks every invocation.
+export const jobRules = {
+	select: { leadOnly: true, requires: [], fields: ["id"], help: "Select job id or omit to return to checkout." },
+	create: {
+		leadOnly: true,
+		requires: ["edit"],
+		fields: ["objective", "requirements", "from"],
+		help: "Create task branch with objective, original requirements and optional from job id.",
+	},
+	reopen: { leadOnly: true, requires: ["edit"], fields: ["id"], help: "Reopen finished job id." },
+	finish: {
+		leadOnly: true,
+		requires: ["edit"],
+		fields: ["title"],
+		help: "Finish commits verified work locally with optional title.",
+	},
+	init: { leadOnly: true, requires: ["edit"], fields: [], help: "Init empty Git base with user confirmation." },
+	publish: {
+		requires: [],
+		fields: ["kind", "title", "content", "summary", "inputs", "previous"],
+		help: "Publish kind, title, content, optional summary and inputs. Revise via previous id@revision.",
+	},
+	snapshot: {
+		requires: ["edit"],
+		fields: ["title", "inputs", "previous"],
+		help: "Snapshot diff and tree for review. Can revise previous.",
+	},
+	accept: {
+		requires: ["delegate", "edit"],
+		fields: ["ids"],
+		help: "Accept direct patches by ids in order until conflict. Retry pending writes.",
+	},
+	reject: { requires: ["delegate", "edit"], fields: ["id", "reason"], help: "Reject patch id with reason." },
+	verify: { requires: ["verify"], fields: ["command"], help: "Verify current tree with command and save evidence." },
+} as const satisfies Record<string, JobRule>;
+export type JobAction = keyof typeof jobRules;
 
 export function allowedJobActions(actor: string, profile: AgentProfile): JobAction[] {
-	return jobRules
-		.filter((rule) => !rule.leadOnly || actor === LEAD)
-		.filter((rule) => rule.requires.every((capability) => profile.capabilities.includes(capability)))
-		.map((rule) => rule.action);
+	return (Object.keys(jobRules) as JobAction[]).filter((name) => {
+		const rule: JobRule = jobRules[name];
+		return (
+			(!rule.leadOnly || actor === LEAD) &&
+			rule.requires.every((capability) => profile.capabilities.includes(capability))
+		);
+	});
 }
 
 /** Listing a tool in factory.json cannot grant a missing capability. */
@@ -45,12 +69,11 @@ export function allowedWorkspaceTools(profile: AgentProfile) {
 
 /** Read-only assignments lose all write and shell capabilities, even for a lead profile. */
 export function resolveProfile(profiles: Profiles, assignment: Assignment) {
+	if (assignment.profile === LEAD) throw new Error("The lead profile is reserved for the root.");
+	if ("model" in assignment || "thinking" in assignment)
+		throw new Error("Choose a configured child profile. Assignment model and thinking overrides are unavailable.");
 	if (!Object.hasOwn(profiles, assignment.profile)) throw new Error(`Unknown profile ${assignment.profile}.`);
 	const profile = structuredClone(profiles[assignment.profile]);
-	if (assignment.model !== undefined && !isModelName(assignment.model))
-		throw new Error("Use provider/model for a model override.");
-	profile.model = assignment.model ?? profile.model;
-	profile.thinking = assignment.thinking ?? profile.thinking;
 	const workspace = assignment.workspace ?? (profile.capabilities.includes("edit") ? "edit" : "read");
 	if (workspace === "edit" && !profile.capabilities.includes("edit")) throw new Error("Profile cannot edit.");
 	if (workspace !== "edit") profile.capabilities = profile.capabilities.filter((capability) => capability !== "edit");

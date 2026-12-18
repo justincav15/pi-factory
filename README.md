@@ -1,9 +1,9 @@
 # pi-factory
 
-[Pi](https://github.com/earendil-works/pi) with two extensions, pinned and ready to run anywhere:
+[Pi](https://github.com/earendil-works/pi) runs with two extensions pinned in this checkout.
 
-- **[Factory](factory/README.md)**: a lead agent that works directly or coordinates child Pi sessions on local task branches, accepts their patches and commits only verified trees.
-- **[Pi Memory](pi-memory/README.md)**: project memory that learns from your chats, curates itself on a schedule and adds the essentials to every turn.
+- **[Factory](factory/README.md)** lets a lead plan substantial jobs, delegate parallel edits to configured workers, revise decisions and commit a verified local task branch.
+- **[Pi Memory](pi-memory/README.md)** learns from enabled chats, recalls essential evidence and keeps conditional advice available for lookup.
 
 Pi itself comes from npm at the exact version in `package.json`. Nothing here imports Pi source, so upgrading Pi means bumping that version.
 

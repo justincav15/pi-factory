@@ -1,68 +1,87 @@
-// Resolve an assignment before it goes live. A rejected request must never start a child session.
+// Prepare one dispatch against a fixed parent job, snapshot and validated set of input revisions.
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import * as git from "../workspace/git.ts";
 import { checkScope, normalizeScope } from "../workspace/scope.ts";
-import { type Assignment, LEAD, newId, type ResolvedAssignment, type Run } from "./contracts.ts";
+import { type Assignment, LEAD, newId, type Run } from "./contracts.ts";
 import type { Factory } from "./factory.ts";
 import { resolveProfile } from "./permissions.ts";
 
-export async function prepareRun(factory: Factory, parent: string, assignment: Assignment): Promise<Run> {
-	if (!assignment.objective.trim()) throw new Error("Specify a concrete objective.");
-	const { profile, workspace } = resolveProfile(factory.profiles, assignment);
-	if (workspace === "edit") factory.requireCapability(parent, "edit");
-	const owner = parent === LEAD ? undefined : factory.state.run(parent);
-	const scope = normalizeScope(assignment.scope) ?? owner?.assignment.scope;
-	if (scope) checkScope(owner?.assignment.scope, scope);
-
+export function assignmentBatch(factory: Factory, parent: string, sharedInputs: string[] = []) {
+	const batch = randomUUID();
+	const dispatchedAt = Date.now();
 	const job = factory.jobIdFor(parent);
-	if (assignment.reassigns !== undefined && factory.state.child(parent, assignment.reassigns).job !== job)
-		throw new Error("Reassign a direct child in the same job.");
+	const owner = parent === LEAD ? undefined : factory.state.run(parent);
 	const requirements = job ? [factory.state.job(job).requirements] : [];
-	const inputs = [...new Set([...requirements, ...(assignment.inputs ?? [])])];
-	for (const key of inputs) {
-		factory.state.artifactFor(parent, key);
-		factory.state.readArtifact(key);
-	}
+	const validated = new Set<string>();
+	const sources: Partial<Record<"read" | "write", Promise<string>>> = {};
+	let snapshot: Promise<string> | undefined;
+	let shared: Promise<git.SharedPaths> | undefined;
+	const patchBases = new Map<string, Promise<string>>();
 
-	const id = newId("run");
-	const source = await factory.workspaceFor(parent, workspace === "edit" ? "write" : "read");
-	const includeLocalChanges = Boolean(job || owner?.base);
-	const base = await assignmentBase(factory, source, workspace, inputs, includeLocalChanges);
-	const cwd = base
-		? await git.createWorktree(source, join(factory.state.directory, "worktrees", id), base, await factory.shared())
-		: source;
-	return {
-		id,
-		parent,
-		job,
-		assignment: { ...assignment, scope, inputs, workspace },
-		profile,
-		cwd,
-		base,
-		started: Date.now(),
-		tokens: 0,
-		cost: 0,
-		questions: [],
-	};
-}
-
-async function assignmentBase(
-	factory: Factory,
-	source: string,
-	workspace: ResolvedAssignment["workspace"],
-	inputs: string[],
-	includeLocalChanges: boolean,
-) {
-	if (workspace === "read") return undefined;
-	if (workspace === "snapshot") {
-		const patches = inputs.map((key) => factory.state.artifact(key)).filter((artifact) => artifact.kind === "patch");
-		if (patches.length > 1) throw new Error("Choose one patch per test snapshot.");
-		if (patches.length) {
-			const tree = patches[0].tree;
-			if (!tree) throw new Error("This patch has no Git tree. Use job snapshot to capture a testable revision.");
-			return git.commitTree(source, tree, "Factory review snapshot", await git.head(source));
+	function baseFor(source: string, mode: Assignment["workspace"], inputs: string[]) {
+		if (mode === "read") return;
+		if (mode === "snapshot") {
+			const patches = inputs
+				.map((key) => factory.state.artifact(key))
+				.filter((artifact) => artifact.kind === "patch");
+			if (patches.length > 1) throw new Error("Choose one patch per test snapshot.");
+			if (patches.length) {
+				const tree = patches[0].tree;
+				if (!tree) throw new Error("This patch has no Git tree. Use job snapshot to capture a testable revision.");
+				if (!patchBases.has(tree))
+					patchBases.set(
+						tree,
+						git.head(source).then((head) => git.commitTree(source, tree, "Factory review snapshot", head)),
+					);
+				return patchBases.get(tree);
+			}
 		}
+		// Dirty files in the original checkout never become an assignment base.
+		snapshot ??= job || owner?.base ? git.snapshotCommit(source) : git.head(source);
+		return snapshot;
 	}
-	// Never copy dirty files from the original repository into a new worktree.
-	return includeLocalChanges ? git.snapshotCommit(source) : git.head(source);
+
+	return async (assignment: Assignment): Promise<Run> => {
+		factory.requireCapability(parent, "delegate");
+		if (!assignment.objective.trim()) throw new Error("Specify a concrete objective.");
+		const { profile, workspace } = resolveProfile(factory.profiles, assignment);
+		if (workspace === "edit") factory.requireCapability(parent, "edit");
+		const scope = normalizeScope(assignment.scope) ?? owner?.assignment.scope;
+		if (scope) checkScope(owner?.assignment.scope, scope);
+		if (assignment.reassigns !== undefined && factory.state.child(parent, assignment.reassigns).job !== job)
+			throw new Error("Reassign a direct child in the same job.");
+		const inputs = [...new Set([...requirements, ...sharedInputs, ...(assignment.inputs ?? [])])];
+		for (const key of inputs) {
+			if (validated.has(key)) continue;
+			factory.state.artifactFor(parent, key);
+			factory.state.readArtifact(key);
+			validated.add(key);
+		}
+		const id = newId("run");
+		const access = workspace === "edit" ? "write" : "read";
+		sources[access] ??= factory.workspaceFor(parent, access, job ?? null);
+		const source = await sources[access];
+		const base = await baseFor(source, workspace, inputs);
+		let cwd = source;
+		if (base) {
+			shared ??= factory.shared();
+			cwd = await git.createWorktree(source, join(factory.state.directory, "worktrees", id), base, await shared);
+		}
+		return {
+			id,
+			parent,
+			job,
+			batch,
+			dispatchedAt,
+			assignment: { ...assignment, scope, inputs, workspace },
+			profile,
+			cwd,
+			base,
+			started: Date.now(),
+			tokens: 0,
+			cost: 0,
+			questions: [],
+		};
+	};
 }

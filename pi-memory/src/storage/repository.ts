@@ -55,10 +55,10 @@ export class Repository {
 			this.invalidate(project);
 			this.db
 				.prepare(
-					"DELETE FROM search WHERE project=? AND id IN (SELECT id FROM episodes WHERE session=? AND pending=1 AND project=?)",
+					"DELETE FROM search WHERE project=? AND id IN (SELECT id FROM episodes WHERE session=? AND pending<>0 AND project=?)",
 				)
 				.run(project, session, project);
-			this.db.prepare("DELETE FROM episodes WHERE project=? AND session=? AND pending=1").run(project, session);
+			this.db.prepare("DELETE FROM episodes WHERE project=? AND session=? AND pending<>0").run(project, session);
 		});
 	}
 

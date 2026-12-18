@@ -1,6 +1,6 @@
 // Memory owns its configuration and storage. No project file can choose the dream provider.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -35,18 +35,32 @@ export function projectKey(cwd: string): string {
 
 export function loadSettings(home: string): Settings {
 	const path = join(home, "config.json");
-	if (!existsSync(path)) return { intervalHours: 6, primaryTokenBudget: 1500 };
+	if (!existsSync(path)) return { intervalHours: 6, primaryTokenBudget: 512 };
 	const value: unknown = JSON.parse(readFileSync(path, "utf8"));
 	if (!value || typeof value !== "object") throw new Error("Expected a memory configuration object.");
 	const model = "dreamModel" in value ? value.dreamModel : undefined;
 	const hours = "intervalHours" in value ? value.intervalHours : 6;
-	const budget = "primaryTokenBudget" in value ? value.primaryTokenBudget : 1500;
+	const budget = "primaryTokenBudget" in value ? value.primaryTokenBudget : 512;
 	const config = settings(model, hours, budget);
 	if ("scheduled" in value) {
 		if (typeof value.scheduled !== "boolean") throw new Error("Expected a boolean scheduled setting.");
 		config.scheduled = value.scheduled;
 	}
 	return config;
+}
+
+const loaded = new Map<string, { version: string; settings: Settings }>();
+
+/** Recall runs on every model request. Reparse only after the file is replaced, including by another process. */
+export function currentSettings(home: string): Settings {
+	// saveSettings renames a new file into place, so the inode changes even within one clock tick.
+	const stat = statSync(join(home, "config.json"), { throwIfNoEntry: false });
+	const version = stat ? `${stat.ino}:${stat.mtimeMs}` : "";
+	const cached = loaded.get(home);
+	if (cached?.version === version) return cached.settings;
+	const settings = loadSettings(home);
+	loaded.set(home, { version, settings });
+	return settings;
 }
 
 /** Support both chat shorthand and named CLI options. Reject typos before touching a timer. */

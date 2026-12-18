@@ -1,13 +1,29 @@
 // The chat tools and operator previews share the same scope, search and budget rules.
-import { loadSettings } from "./config.ts";
+import { currentSettings } from "./config.ts";
 import { type Reader, reference } from "./domain.ts";
 import type { Host } from "./host.ts";
 import { describe, renderDocument, renderPrimary } from "./render.ts";
 import type { Repository } from "./storage/repository.ts";
 
+// A project publication, explicit edit or revocation invalidates even another process's projection.
+const cache = new WeakMap<Repository, Map<string, { version: number; text: string }>>();
+
 export function primaryText({ store, home }: Pick<Host, "store" | "home">, reader: Reader) {
-	const budget = loadSettings(home).primaryTokenBudget;
-	return renderPrimary(store.primary(reader), reader.childIds ? Math.min(600, budget) : budget);
+	const configured = currentSettings(home).primaryTokenBudget;
+	const budget = reader.childIds ? Math.min(192, configured) : configured;
+	const key = JSON.stringify([reader.project, budget, reader.childIds && [...reader.childIds]]);
+	const version = store.primaryVersion(reader);
+	let projections = cache.get(store);
+	if (!projections) {
+		projections = new Map();
+		cache.set(store, projections);
+	}
+	const cached = projections.get(key);
+	if (cached?.version === version) return cached.text;
+	const text = renderPrimary(store.primary(reader), budget, !!reader.childIds);
+	if (projections.size >= 32) projections.clear();
+	projections.set(key, { version, text });
+	return text;
 }
 
 export function searchText(store: Repository, reader: Reader, query: string, kind: "documents" | "episodes") {

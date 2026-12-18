@@ -42,10 +42,10 @@ export default function factoryExtension(pi: ExtensionAPI) {
 		session = startSession(pi, ctx, agentDir, config, registered);
 	});
 
-	pi.on("before_agent_start", (event) => ({
-		systemPrompt: `${event.systemPrompt}\n\n${leadPrompt(profiles)}`,
-		message: session.takeRestoredState(),
-	}));
+	pi.on("before_agent_start", (event) => {
+		event.systemPromptOptions.sections.factory = leadPrompt(profiles);
+		return { message: session.takeRestoredState() };
+	});
 	// The lead is the most expensive context. Keep only its last few turns of large output in full.
 	pi.on("context", (event) => ({ messages: projectMessages(event.messages, 3) }));
 	pi.on("session_compact", () => {

@@ -1,17 +1,11 @@
 // Scripted local Pi provider. Observations come from actual provider requests, not extension state.
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type TranscriptContext } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 function observe(ctx: TranscriptContext) {
-	const tools = new Set<string>();
-	const text = ctx.messages
-		.map((msg) => {
-			if (msg.role === "system") for (const tool of msg.toolsAdded ?? []) tools.add(tool.name);
-			return typeof msg.content === "string"
-				? msg.content
-				: msg.content.map((block) => (block.type === "text" ? block.text : "")).join("");
-		})
-		.join("\n");
+	const tools = new Set(getCurrentTools(ctx.messages)?.map((tool) => tool.name));
+	const text = getCurrentSystemPrompt(ctx.messages) ?? "";
 	return fauxAssistantMessage(
 		`primary=${text.split("Remembered information is fallible").length - 1} available=${tools.has("memory_read")} recalled=${text.includes("lilac-moon")} personal=${text.includes("alpine-snow")}`,
 	);
@@ -39,7 +33,12 @@ export default function provider(pi: ExtensionAPI) {
 			const text = JSON.stringify(ctx.messages);
 			if (text.includes('assignment\\":')) {
 				const scoped =
-					text.includes("lilac-moon") && !text.includes("alpine-snow") && !text.includes("yellow-flower");
+					getCurrentSystemPrompt(ctx.messages)?.includes("lilac-moon") &&
+					!text.includes("alpine-snow") &&
+					!text.includes("yellow-flower") &&
+					!getCurrentTools(ctx.messages)?.some(
+						(tool) => tool.name === "memory_search" && JSON.stringify(tool.parameters).includes('"episodes"'),
+					);
 				return fauxAssistantMessage(
 					fauxToolCall("submit_result", {
 						status: "completed",
@@ -55,7 +54,13 @@ export default function provider(pi: ExtensionAPI) {
 		faux.setResponses([
 			fauxAssistantMessage(
 				fauxToolCall("delegate", {
-					assignments: [{ profile: "scout", objective: "Inspect routing", model: "faux/faux-1", thinking: "off" }],
+					assignments: [
+						{
+							profile: "scout",
+							objective: "Inspect routing",
+							scope: ["one/two/three/four/five/six/seven/eight/nine/ten/eleven/twelve"],
+						},
+					],
 				}),
 				{ stopReason: "toolUse" },
 			),
@@ -77,8 +82,9 @@ export default function provider(pi: ExtensionAPI) {
 							{
 								op: "upsert",
 								id: "deployment",
+								basis: "user",
 								summary: "Deployment destination",
-								knowledge: { kind: "topic", facts: ["Staging uses lilac-moon."] },
+								knowledge: { kind: "topic", facts: ["We moved staging to lilac-moon last week."] },
 								evidence: batch.episodes.map((ep) => ep.id),
 							},
 						],

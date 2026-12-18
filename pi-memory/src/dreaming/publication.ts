@@ -19,13 +19,14 @@ export function decide(input: Evidence): Document[] {
 		if (next) updates.set(next.id, next);
 	}
 
-	// A procedure whose own command still fails at the end of a turn is suspended, even when the
-	// proposal omitted or rewrote it. A failure followed by a pass is ordinary development.
+	// Suspend procedures and pass records contradicted by a turn's final outcome.
+	// A failure followed by a pass in the same turn is ordinary development.
 	const failures = input.batch.flatMap((episode) =>
 		unresolvedFailures(episode).map((command) => ({ episode, command })),
 	);
 	for (const doc of new Map([...prior, ...updates]).values()) {
-		if (doc.approved || doc.status !== "published" || doc.knowledge.kind !== "skill") continue;
+		if (doc.approved || doc.status !== "published" || (doc.knowledge.kind !== "skill" && doc.basis !== "check"))
+			continue;
 		const previous = prior.get(doc.id);
 		const failed = failures.filter(
 			({ command }) => reliesOn(doc, command) || (previous !== undefined && reliesOn(previous, command)),
@@ -57,21 +58,27 @@ function applyProposal(change: Change, previous: Document | undefined, input: Ev
 		};
 	}
 
-	const { knowledge } = change;
+	const { knowledge, basis, context, alternative } = change;
+	if (previous?.basis === "user" && basis !== "user") return;
 	if (previous && knowledge.kind !== previous.knowledge.kind) return;
 	// A hidden document returns only on new evidence. An unchanged published claim accumulates support.
 	const inherited =
-		previous?.status === "published" && sameKnowledge(previous.knowledge, knowledge) ? previous.evidence : [];
+		previous?.status === "published" && previous.basis === basis && sameKnowledge(previous.knowledge, knowledge)
+			? previous.evidence
+			: [];
 	return {
 		id: change.id,
 		scope: input.project,
 		revision,
 		summary: change.summary,
+		basis,
+		context,
+		alternative,
 		knowledge,
 		approved: false,
 		status: "published",
 		evidence: [...new Set([...inherited, ...change.evidence])],
-		check: knowledge.kind === "skill" ? knowledge.verify : undefined,
+		check: change.check,
 		updated: input.now,
 	};
 }
@@ -84,7 +91,10 @@ function unresolvedFailures(episode: Episode) {
 
 function reliesOn(doc: Document, command: string) {
 	const { knowledge } = doc;
-	return knowledge.kind === "skill" && (knowledge.verify === command || knowledge.steps.includes(command));
+	return (
+		doc.check === command ||
+		(knowledge.kind === "skill" && (knowledge.verify === command || knowledge.steps.includes(command)))
+	);
 }
 
 function sameKnowledge(previous: Knowledge, next: Knowledge) {

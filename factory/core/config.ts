@@ -1,6 +1,6 @@
 // Configuration belongs to the launching user. Load profile defaults, user overrides and shared paths here.
-import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
@@ -21,6 +21,11 @@ export type Profiles = Record<string, AgentProfile>;
 
 export interface FactoryConfig {
 	profiles: Profiles;
+	maxConcurrentChildren?: number;
+	/** A verification command that runs longer is killed and fails. */
+	verifyTimeoutMinutes: number;
+	/** Exact commands keyed by canonical original checkout root, never loaded from the project. */
+	requiredChecks?: Record<string, string>;
 	/** Ignored repository paths, as globs, linked from the original checkout into every worktree. */
 	shared: string[];
 }
@@ -32,7 +37,7 @@ export const defaultProfiles: Profiles = {
 		tools: [...workspaceToolNames],
 		capabilities: [...capabilities],
 		instructions:
-			"Own the outcome. Choose direct work or delegation based on uncertainty, cost and independent scope. Decide how much planning and review is useful. Keep decisions and acceptance criteria explicit.",
+			"Own the user's outcome. Resolve design questions and favor parallel workers for substantial implementation. Handle small or tightly coupled changes directly. Group related requests by ownership and account for every item.",
 	},
 	domainLead: {
 		model: "openai/gpt-6.2-sol",
@@ -40,23 +45,21 @@ export const defaultProfiles: Profiles = {
 		tools: [...workspaceToolNames],
 		capabilities: [...capabilities],
 		instructions:
-			"Own this domain end to end. Settle interfaces and risks before splitting implementation. Plan, request a review, delegate, integrate or work directly as appropriate. Return one coherent result.",
+			"Own this domain. Resolve its design questions, delegate independent implementation to workers and return one coherent result.",
 	},
 	scout: {
 		model: "openai/gpt-6.1-terra",
 		thinking: "low",
 		tools: [...readTools],
 		capabilities: [],
-		instructions:
-			"Investigate the assigned question. Return concrete evidence with file and symbol references, uncertainty and the smallest useful recommendation.",
+		instructions: "Investigate the question. Cite files and symbols, gaps and any useful recommendation.",
 	},
 	worker: {
 		model: "openai/gpt-6.1-sol",
 		thinking: "medium",
 		tools: [...workspaceToolNames],
 		capabilities: ["edit", "verify"],
-		instructions:
-			"Implement the specified change in scope. Follow the supplied decisions, run relevant checks and record the assumptions you made.",
+		instructions: "Implement the assigned outcome. Choose local details, check acceptance and fix failures in scope.",
 	},
 	reviewer: {
 		model: "openai/gpt-6.2-sol",
@@ -64,21 +67,43 @@ export const defaultProfiles: Profiles = {
 		tools: [...readTools, "bash"],
 		capabilities: ["verify"],
 		instructions:
-			"Independently assess the supplied revision against the original requirements. Review plans for assumptions, sequencing and failure modes or changes for concrete regressions. Give actionable findings with evidence and severity. State what you did not verify. Do not implement fixes.",
+			"Independently assess the revision against requirements. Report concrete risks, regressions and unverified assumptions with evidence and severity.",
 	},
 };
 
 export const defaultShared = ["node_modules"];
+export const defaultVerifyTimeoutMinutes = 30;
 
 export function loadConfig(dir: string): FactoryConfig {
 	const path = join(dir, "factory.json");
-	const config: FactoryConfig = { profiles: structuredClone(defaultProfiles), shared: [...defaultShared] };
+	const config: FactoryConfig = {
+		profiles: structuredClone(defaultProfiles),
+		shared: [...defaultShared],
+		verifyTimeoutMinutes: defaultVerifyTimeoutMinutes,
+	};
 	if (!existsSync(path)) return config;
 
 	const input: unknown = JSON.parse(readFileSync(path, "utf8"));
 	if (!isRecord(input)) throw new Error(`${path} must contain an object.`);
 	for (const field of Object.keys(input)) {
-		if (field !== "profiles" && field !== "shared") throw new Error(`Unknown field ${field} in ${path}`);
+		if (!["profiles", "shared", "maxConcurrentChildren", "requiredChecks", "verifyTimeoutMinutes"].includes(field))
+			throw new Error(`Unknown field ${field} in ${path}`);
+	}
+	if (input.maxConcurrentChildren !== undefined)
+		config.maxConcurrentChildren = positiveInteger(path, "maxConcurrentChildren", input.maxConcurrentChildren);
+	if (input.verifyTimeoutMinutes !== undefined)
+		config.verifyTimeoutMinutes = positiveInteger(path, "verifyTimeoutMinutes", input.verifyTimeoutMinutes);
+	if (input.requiredChecks !== undefined) {
+		if (!isRecord(input.requiredChecks)) throw new Error(`${path} requiredChecks must be an object.`);
+		config.requiredChecks = {};
+		for (const [root, command] of Object.entries(input.requiredChecks)) {
+			if (!isAbsolute(root) || typeof command !== "string" || !command.trim())
+				throw new Error(`${path} requiredChecks needs absolute repository roots and nonempty commands.`);
+			const key = existsSync(root) ? realpathSync(root) : resolve(root);
+			if (Object.hasOwn(config.requiredChecks, key))
+				throw new Error(`${path} has duplicate requiredChecks for ${key}.`);
+			config.requiredChecks[key] = command;
+		}
 	}
 	if (input.profiles !== undefined) {
 		if (!isRecord(input.profiles)) throw new Error(`${path} profiles must be an object.`);
@@ -96,6 +121,12 @@ export function loadConfig(dir: string): FactoryConfig {
 		config.shared = [...shared];
 	}
 	return config;
+}
+
+function positiveInteger(path: string, field: string, value: unknown) {
+	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+		throw new Error(`${path} ${field} must be a positive integer.`);
+	return value;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

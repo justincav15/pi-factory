@@ -1,4 +1,5 @@
 // Deterministic, local provider for CLI, JSON and terminal smoke tests. Loaded only by explicit -e.
+import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import {
 	type FauxResponseFactory,
 	fauxAssistantMessage,
@@ -55,15 +56,14 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 				: fauxAssistantMessage("Waiting.");
 		faux.setResponses([
 			call("delegate", {
-				assignments: [
-					{ profile: "scout", objective: "Confirm the smoke test", model: "faux/faux-1", thinking: "off" },
-				],
+				assignments: [{ profile: "scout", objective: "Confirm the smoke test" }],
 			}),
 			reply,
 			reply,
 			(ctx) =>
 				fauxAssistantMessage(
-					hasMessage(ctx, "uncollected results", "scout finished")
+					hasMessage(ctx, "uncollected results", "scout finished") &&
+						getCurrentSystemPrompt(ctx.messages)?.split("Factory lead.").length === 2
 						? "Collected scout reply."
 						: "Missing scout reply.",
 				),
@@ -95,9 +95,7 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 			const last = calls.at(-1);
 			if (!last)
 				return call("delegate", {
-					assignments: [
-						{ profile: "scout", objective: "Choose a palette", model: "faux/faux-1", thinking: "off" },
-					],
+					assignments: [{ profile: "scout", objective: "Choose a palette" }],
 				});
 			if (last === "delegate" || last === "message") return call("await_results", {});
 			if (last === "ask")

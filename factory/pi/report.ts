@@ -45,6 +45,7 @@ export function formatReport(report: FactoryReport, page = 1): string {
 		`Elapsed ${duration(report.elapsedMs)} · ${tokens(report.tokens)} tokens · reported cost ${money(report.cost)}`,
 		`Peak lead context ${lead.peakContextTokens ? tokens(lead.peakContextTokens) : "n/a"}${timing} · ${lead.turns} lead turns`,
 	];
+	if (report.verificationFailures) lines.push(`Failed checks ${report.verificationFailures}`);
 	if (report.questions.children || report.questions.user)
 		lines.push(`Questions ${report.questions.children} from children · ${report.questions.user} to the user`);
 	if (verification)
@@ -55,6 +56,10 @@ export function formatReport(report: FactoryReport, page = 1): string {
 	const share = delegatedTokenShare === null ? "n/a" : `${(100 * delegatedTokenShare).toFixed(1)}%`;
 	lines.push(
 		`Delegated ${tokens(report.delegatedTokens)} tokens (${share}) · ${money(report.delegatedCost)} · reassignments ${report.reassignments}`,
+		`Peak concurrency ${report.peakConcurrency} · ${duration(report.dispatchMs)} dispatch · ${duration(report.queueMs)} queued · ${lead.turnsAfterDelegation} lead turns after delegation`,
+		...Object.entries(report.profiles)
+			.filter(([name]) => name !== LEAD)
+			.map(([name, total]) => `${name} · ${tokens(total.tokens)} tokens · ${money(total.cost)}`),
 		`Patches ${patches.accepted} accepted, ${patches.rejected} rejected, ${patches.unreviewed} unreviewed, ${patches.pending} pending`,
 		`Lead · ${models} · ${tokens(lead.tokens)} tokens · ${money(lead.cost)}`,
 		...agentRows(agents, (page - 1) * pageSize),
@@ -137,6 +142,12 @@ export function measureLead(entries: SessionEntry[], jobId: string | undefined, 
 	let hasTiming = false;
 	let turns = 0;
 	let userQuestions = 0;
+	let delegated = false;
+	let pendingAfterDelegation = false;
+	let turnsAfterDelegation = 0;
+	const active = new Set<string>();
+	const failures = new Set<string>();
+	let peakConcurrency = 0;
 
 	function account(usage: Usage) {
 		tokens += calculateContextTokens(usage);
@@ -148,6 +159,7 @@ export function measureLead(entries: SessionEntry[], jobId: string | undefined, 
 		if (!jobId || selected === jobId) {
 			account(pending.usage);
 			turns++;
+			if (pendingAfterDelegation) turnsAfterDelegation++;
 			userQuestions += pending.content.filter((part) => part.type === "toolCall" && part.name === "ask").length;
 			models.add(`${pending.provider}/${pending.responseModel ?? pending.model}`);
 			peakContextTokens = Math.max(peakContextTokens, calculateContextTokens(pending.usage));
@@ -161,6 +173,21 @@ export function measureLead(entries: SessionEntry[], jobId: string | undefined, 
 
 	for (const entry of entries) {
 		const change = factoryChange(entry);
+		if (change?.kind === "run" && (!jobId || change.value.job === jobId)) {
+			const run = change.value;
+			if (run.parent === LEAD) delegated = true;
+			if (run.result || (run.phase && run.phase !== "running")) active.delete(run.id);
+			else active.add(run.id);
+			peakConcurrency = Math.max(peakConcurrency, active.size);
+			if (run.check && !run.check.passed) failures.add(run.check.evidence);
+		}
+		if (
+			change?.kind === "job" &&
+			(!jobId || change.value.id === jobId) &&
+			change.value.check &&
+			!change.value.check.passed
+		)
+			failures.add(change.value.check.evidence);
 		if (change?.kind === "select") {
 			if (!change.value) flush();
 			selected = change.value;
@@ -175,6 +202,7 @@ export function measureLead(entries: SessionEntry[], jobId: string | undefined, 
 			if (entry.message.role === "user" && finished !== undefined && selected === jobId) selected = undefined;
 			if (entry.message.role === "assistant") {
 				pending = entry.message;
+				pendingAfterDelegation = delegated;
 				if (!requestsJobSelection(pending)) flush();
 			}
 		}
@@ -187,6 +215,8 @@ export function measureLead(entries: SessionEntry[], jobId: string | undefined, 
 	flush();
 	if (!jobId && entries.length) started = Date.parse(entries[0].timestamp);
 	return {
+		peakConcurrency,
+		verificationFailures: failures.size,
 		elapsedMs: started === undefined ? null : Math.max(0, (finished ?? now) - started),
 		lead: {
 			models: [...models],
@@ -195,6 +225,7 @@ export function measureLead(entries: SessionEntry[], jobId: string | undefined, 
 			peakContextTokens: peakContextTokens || null,
 			inferenceMs: hasTiming ? inferenceMs : null,
 			turns,
+			turnsAfterDelegation,
 			userQuestions,
 		},
 	};

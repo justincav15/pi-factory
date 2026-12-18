@@ -54,6 +54,8 @@ test("job selection attributes lead requests to the destination and leaves runni
 	assert.equal(firstReport.lead.peakContextTokens, 100);
 	assert.equal(firstReport.lead.inferenceMs, 300);
 	assert.equal(firstReport.lead.turns, 3);
+	assert.equal(firstReport.lead.turnsAfterDelegation, 2);
+	assert.deepEqual(firstReport.profiles.scout, { tokens: 50, cost: 0.5 });
 	assert.equal(firstReport.tokens, 200);
 	assert.equal(firstReport.cost, 2);
 	assert.equal(firstReport.delegatedTokenShare, 0.25);
@@ -61,6 +63,7 @@ test("job selection attributes lead requests to the destination and leaves runni
 	assert.match(formatReport(firstReport), /└─ scout/);
 	const secondReport = await reportFor(state, entries, second.id);
 	assert.equal(secondReport.tokens, 20);
+	assert.equal(secondReport.lead.turnsAfterDelegation, 0);
 	assert.equal(secondReport.agents.length, 0);
 	const all = await reportFor(state, entries);
 	assert.equal(all.tokens, 421);

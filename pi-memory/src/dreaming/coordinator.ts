@@ -7,6 +7,7 @@ import type { Claim } from "../storage/queue.ts";
 import type { Repository } from "../storage/repository.ts";
 import { curate, proposeChanges } from "./passes.ts";
 import { decide } from "./publication.ts";
+import { InvalidDream } from "./validation.ts";
 
 export interface DreamOptions {
 	settings: Settings;
@@ -42,6 +43,7 @@ export async function runDream(store: Repository, project: string, options: Drea
 	const now = options.now ?? Date.now;
 	// Drain everything pending now. Freeze identities before the first await: arrivals wait for the next run.
 	const snapshot = queue.pending(project, Number.POSITIVE_INFINITY, options.allowed);
+	if (!snapshot.length && options.scheduled) store.write(() => queue.defer(project, now()));
 	const results: string[] = [];
 	for (let offset = 0; offset < snapshot.length; offset += batchSize) {
 		const batch = snapshot.slice(offset, offset + batchSize);
@@ -107,7 +109,11 @@ async function refineBatch(store: Repository, claim: Claim, batch: Episode[], op
 		});
 		return message;
 	} catch (error) {
-		store.write(() => store.queue.record(claim, now(), "Failed. Pending evidence retained.", usage));
+		store.write(() => {
+			// Only unusable output counts toward quarantine. Outages, expired leases and edits leave the batch pending.
+			if (error instanceof InvalidDream) store.queue.fail(project, batch);
+			store.queue.record(claim, now(), "Failed. Pending evidence retained.", usage);
+		});
 		throw error;
 	}
 }

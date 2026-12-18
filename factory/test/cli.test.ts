@@ -1,3 +1,4 @@
+// Exercise the pinned launcher and terminal modes in an isolated home.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -22,7 +23,12 @@ async function setup(t: TestContext) {
 	await git(cwd, ["commit", "--allow-empty", "-qm", "initial"]);
 	writeFileSync(
 		join(agentDir, "factory.json"),
-		JSON.stringify({ profiles: { lead: { model: "faux/faux-1", thinking: "off" } } }),
+		JSON.stringify({
+			profiles: {
+				lead: { model: "faux/faux-1", thinking: "off" },
+				scout: { model: "faux/faux-1", thinking: "off" },
+			},
+		}),
 	);
 	function invoke(mode: string, ...args: string[]) {
 		const result = spawnSync(
@@ -119,6 +125,20 @@ test("print sends the job report to stderr and keeps stdout usable in scripts", 
 	assert.match(stderr, /Peak lead context/);
 	assert.match(stderr, /Verification passed/);
 	assert.doesNotMatch(stderr, /Reassignments|Patches|Delegated/);
+});
+
+test("Pi package commands after --agent-dir skip Factory configuration", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "factory-list-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	writeFileSync(join(dir, "factory.json"), JSON.stringify({ unknown: true }));
+	const result = spawnSync(resolve(import.meta.dirname, "../../bin/pi-factory"), ["--agent-dir", dir, "list"], {
+		cwd: dir,
+		encoding: "utf8",
+		timeout: 60000,
+		env: { PATH: process.env.PATH, HOME: dir },
+	});
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /No packages installed/);
 });
 
 test("missing optional memory commands stop before launching a chat", async (t) => {

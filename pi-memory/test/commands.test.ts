@@ -13,7 +13,7 @@ test("manual configuration and disabling a project never run a timer or a provid
 	assert.deepEqual(loadSettings(host.home), {
 		dreamModel: "provider/model",
 		intervalHours: 4,
-		primaryTokenBudget: 1500,
+		primaryTokenBudget: 512,
 		scheduled: false,
 	});
 	await assert.rejects(command(host, ["configure", "provider/model", "0", "--manual"]), /interval/);

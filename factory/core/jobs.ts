@@ -3,7 +3,7 @@ import { join } from "node:path";
 import * as git from "../workspace/git.ts";
 import { applyIntegration, capturePatch, prepareIntegration } from "../workspace/patches.ts";
 import { checkScope } from "../workspace/scope.ts";
-import { type Candidate, type Job, LEAD, newId, type Run } from "./contracts.ts";
+import { type Candidate, currentInputs, type Job, LEAD, newId, type Run } from "./contracts.ts";
 import type { Factory } from "./factory.ts";
 import type { ArtifactDraft } from "./state.ts";
 
@@ -47,7 +47,7 @@ export async function create(factory: Factory, { objective, requirements = objec
 		content: requirements,
 		summary: objective,
 	});
-	const job: Job = { id, objective, requirements: original, branch, cwd, base };
+	const job: Job = { id, objective, requirements: original, repositoryRoot, branch, cwd, base };
 	state.saveJob(job);
 	state.selectJob(id);
 	return job;
@@ -71,9 +71,13 @@ export function select(factory: Factory, actor: string, id?: string) {
 export async function reopen(factory: Factory, id: string): Promise<Job> {
 	factory.requireJobAction(LEAD, "reopen");
 	const job = factory.state.job(id);
+	// An open job only needs selecting. Its verification still describes its tree.
+	if (!job.commit) {
+		factory.state.selectJob(id);
+		return job;
+	}
 	await git.assertWorkspace(job.cwd, job.branch);
-	if (job.commit && (await git.head(job.cwd)) !== job.commit)
-		throw new Error("Finished branch moved. Inspect before continuing.");
+	if ((await git.head(job.cwd)) !== job.commit) throw new Error("Finished branch moved. Inspect before continuing.");
 	const reopened = { ...job, commit: undefined, check: undefined };
 	factory.state.saveJob(reopened);
 	factory.state.selectJob(id);
@@ -84,7 +88,7 @@ type Publication = Omit<ArtifactDraft, "owner" | "job" | "tree">;
 
 export function publish(factory: Factory, actor: string, draft: Publication) {
 	factory.requireJobAction(actor, "publish");
-	const inherited = actor === LEAD ? [] : factory.state.run(actor).assignment.inputs;
+	const inherited = actor === LEAD ? [] : currentInputs(factory.state.run(actor));
 	return factory.state.publish({
 		...draft,
 		owner: actor,
@@ -117,7 +121,7 @@ export async function snapshot(factory: Factory, actor: string, options: Snapsho
 		content,
 		summary: paths.join(", "),
 		tree,
-		inputs: options.inputs ?? run?.assignment.inputs ?? [job.requirements],
+		inputs: options.inputs ?? (run ? currentInputs(run) : [job.requirements]),
 		previous: options.previous,
 	});
 	return { ref, tree, files: paths.length };
@@ -138,7 +142,7 @@ export async function captureCandidate(factory: Factory, run: Run): Promise<Cand
 		content,
 		summary: paths.join(", "),
 		tree,
-		inputs: run.assignment.inputs,
+		inputs: currentInputs(factory.state.run(run.id)),
 	});
 	return { base: run.base, tree, paths, patch: factory.state.artifact(ref).reference };
 }
@@ -149,7 +153,7 @@ function completedCandidate(factory: Factory, actor: string, runId: string) {
 	if (!candidate || result?.status !== "completed" || run.job !== factory.jobIdFor(actor)) {
 		throw new Error("Choose a completed direct candidate in the selected job.");
 	}
-	return { run, candidate, result };
+	return { run, candidate };
 }
 
 /** Rejecting records a decision without applying the patch or deleting the worker's files. */
@@ -165,13 +169,13 @@ export function reject(factory: Factory, actor: string, runId: string, reason: s
 export async function accept(factory: Factory, actor: string, runId: string) {
 	factory.requireJobAction(actor, "accept");
 	const { state } = factory;
-	const { run, candidate, result } = completedCandidate(factory, actor, runId);
+	const { run, candidate } = completedCandidate(factory, actor, runId);
 	if (run.rejection) throw new Error("Patch was rejected. Reassign the work with the required correction.");
 	if (run.integrated) return run.integrated;
 
 	const cwd = await factory.workspaceFor(actor, "write");
 	checkScope(run.assignment.scope, candidate.paths);
-	const patchKey = result.artifacts.find((key) => state.artifact(key).reference === candidate.patch);
+	const patchKey = state.patchRef(run);
 	if (!patchKey) throw new Error("Candidate patch metadata missing.");
 	const patch = state.readArtifact(patchKey);
 
@@ -184,24 +188,70 @@ export async function accept(factory: Factory, actor: string, runId: string) {
 	return pending.after;
 }
 
-export async function verify(factory: Factory, actor: string, command: string, signal?: AbortSignal) {
+/** Ordered, recoverable acceptance. A partial batch never runs the requested combined check. */
+export async function acceptAll(factory: Factory, actor: string, ids: string[], signal?: AbortSignal) {
+	if (!ids.length) throw new Error("Specify assignment ids.");
+	const job = factory.jobIdFor(actor);
+	const accepted: { id: string; tree?: string; error?: string }[] = [];
+	for (const id of ids) {
+		signal?.throwIfAborted();
+		try {
+			if (factory.jobIdFor(actor) !== job) throw new Error("Job changed during batch acceptance.");
+			accepted.push({ id, tree: await accept(factory, actor, id) });
+		} catch (error) {
+			accepted.push({ id, error: String(error) });
+			break;
+		}
+	}
+	return accepted;
+}
+
+export async function acceptAndVerify(
+	factory: Factory,
+	actor: string,
+	ids: string[],
+	command: string,
+	signal?: AbortSignal,
+) {
+	factory.requireJobAction(actor, "verify");
 	if (!command.trim()) throw new Error("Specify a verification command.");
+	const job = factory.jobIdFor(actor);
+	const patches = await acceptAll(factory, actor, ids, signal);
+	const pending = ids.slice(patches.length);
+	if (patches.some((patch) => patch.error)) return { patches, pending };
+	if (factory.jobIdFor(actor) !== job) return { patches, error: "Job changed before verification." };
+	signal?.throwIfAborted();
+	try {
+		return { patches, verification: await verify(factory, actor, command, signal) };
+	} catch (error) {
+		signal?.throwIfAborted();
+		return { patches, error: String(error) };
+	}
+}
+
+export async function verify(factory: Factory, actor: string, command?: string, signal?: AbortSignal) {
+	if (command !== undefined && !command.trim()) throw new Error("Specify a verification command.");
 	return factory.withVerification(actor, () => checkTree(factory, actor, command, signal));
 }
 
-async function checkTree(factory: Factory, actor: string, command: string, signal?: AbortSignal) {
+async function checkTree(factory: Factory, actor: string, requested: string | undefined, signal?: AbortSignal) {
 	const { state } = factory;
 	// Hold this identity across the await. A different job can be active when the check returns.
 	const job = factory.jobIdFor(actor);
-	// Invalidate the previous pass before the first await. A cancelled command, failed spawn or crash
+	// Revoke the previous pass before the first await. A cancelled command, failed spawn or crash
 	// must never let finish rely on the check that this attempt superseded.
-	if (actor === LEAD) {
-		const current = state.job(job);
-		if (current.check) state.saveJob({ ...current, check: undefined });
-	} else if (state.run(actor).check) {
-		state.updateRun(actor, { check: undefined });
+	const restore = revokeCheck(factory, actor, job);
+	let cwd: string;
+	let command: string | undefined;
+	try {
+		cwd = await factory.workspaceFor(actor, "write");
+		command = requested ?? (actor === LEAD ? await factory.requiredCheck(state.job(job)) : undefined);
+		if (!command) throw new Error("Specify a verification command.");
+	} catch (error) {
+		// Nothing ran, so the previous evidence still describes the tree.
+		restore();
+		throw error;
 	}
-	const cwd = await factory.workspaceFor(actor, "write");
 	const before = await git.workingTree(cwd);
 	const { code, stdout, stderr, killed, truncated } = await factory.host.verify(cwd, command, signal);
 	const after = await git.workingTree(cwd);
@@ -229,11 +279,35 @@ async function checkTree(factory: Factory, actor: string, command: string, signa
 	return { ...check, tail: `${stdout}\n${stderr}`.slice(-1200) };
 }
 
+/** Clear the actor's check and return how to put it back if nothing was run. */
+function revokeCheck(factory: Factory, actor: string, job?: string) {
+	const { state } = factory;
+	if (actor === LEAD) {
+		const previous = state.job(job).check;
+		if (!previous) return () => {};
+		const revoked = { ...state.job(job), check: undefined };
+		state.saveJob(revoked);
+		return () => {
+			if (state.job(job) === revoked) state.saveJob({ ...revoked, check: previous });
+		};
+	}
+	const previous = state.run(actor).check;
+	if (!previous) return () => {};
+	const revoked = state.updateRun(actor, { check: undefined });
+	return () => {
+		if (state.run(actor) === revoked) state.updateRun(actor, { check: previous });
+	};
+}
+
 export async function finish(factory: Factory, title?: string): Promise<Job> {
 	factory.requireJobAction(LEAD, "finish");
 	const { state } = factory;
 	const job = state.job();
 	if (job.commit) return job;
+	const required = await factory.requiredCheck(job);
+	if (state.job(job.id) !== job) throw new Error("Job changed before finish. Inspect it again.");
+	if (required && job.check?.command !== required)
+		throw new Error(`Run the required job verification before finishing: ${required}`);
 	if (!job.check?.passed) throw new Error("A successful job verification is required before finishing.");
 	assertIntegrationsSettled(factory, LEAD, job.id);
 	const commit = await git.commitVerifiedTree(job.cwd, job.branch, job.check.tree, title || job.objective);

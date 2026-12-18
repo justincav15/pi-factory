@@ -1,6 +1,6 @@
 # Pi Factory
 
-Run `pi-factory` in a trusted project. Give the lead an outcome in ordinary language. It can investigate directly, make a small fix itself, or coordinate other Pi sessions. Planning and independent review are optional. Factory runs in the foreground Pi process. A separate memory extension can refine saved knowledge in scheduled batches.
+Run `pi-factory` in a trusted project. Give the lead an outcome in ordinary language. The lead handles small fixes directly. For larger jobs it plans the interfaces, hands independent changes to workers and verifies the combined result. A domain lead can own a complex part of the design. Independent review is optional. Factory runs in the foreground Pi process. A separate memory extension can refine saved knowledge in scheduled batches.
 
 The [harness map](../HARNESS.md) connects both extensions and their storage. The [Factory maintainer guide](ARCHITECTURE.md) maps each responsibility to its source and tests, follows one patch from assignment to commit, and explains recovery.
 
@@ -68,8 +68,9 @@ When the lead finishes a job, Pi shows a report after the final reply. In print 
 
 - **Elapsed time** runs from job creation to its latest finish, or to now for an open job. It includes idle time. Each agent has its own duration. Parallel durations can overlap.
 - **Tokens and cost** include the lead and each descendant once. Peak lead context is the largest recorded lead response usage, including its input, cache and output. The delegated share is the fraction of all tokens used by children. Lead inference time uses available response timings. Provider pricing can be missing, so zero reported cost does not establish that a run was free.
+- **Delegation** shows usage by profile, peak active children across all levels, and the number of lead replies after its first dispatch. Dispatch time sums each batch’s time to its last successful launch. Queue time adds up the waits for execution slots across children. Both can overlap other work.
 - **Patches** count decisions at every level. A worker patch accepted by a domain lead and the combined patch accepted by the root count separately. An unreviewed patch has no recorded decision. A pending patch has an unfinished integration. Only explicit replacement assignments count as reassignments.
-- **Verification** refers to the job's combined tree. A new edit can make a passing check stale. Use `/inspect` with the evidence ID for the command and output, or a run ID to see the assignment, checks and any rejection reason.
+- **Verification** refers to the job's combined tree. The failed check count also includes child checks and earlier failed attempts. A new edit can make a passing check stale. Use `/inspect` with the evidence ID for the command and output, or a run ID to see the assignment, checks and any rejection reason.
 
 Use `/report session` to include read-only investigations and planning before a job exists. Use `/jobs` to find an earlier job ID. For example, `/report job-123 2` shows the second page of that job's agent tree with the same totals.
 
@@ -98,6 +99,9 @@ Edit `~/.pi/agent/factory.json` and restart. `--agent-dir` and `PI_CODING_AGENT_
 
 ```json
 {
+  "maxConcurrentChildren": 8,
+  "verifyTimeoutMinutes": 30,
+  "requiredChecks": { "/absolute/path/to/project": "./check.sh" },
   "profiles": {
     "worker": { "thinking": "low" },
     "apiReviewer": {
@@ -108,9 +112,15 @@ Edit `~/.pi/agent/factory.json` and restart. `--agent-dir` and `PI_CODING_AGENT_
 }
 ```
 
-Custom profiles inherit from a built-in profile. They can change `model`, `thinking`, `instructions`, `tools`, and `capabilities`. The capabilities are `delegate`, `edit` and `verify`. Accepting or rejecting a patch needs `delegate` and `edit`. Every role can publish artifacts. A lead can override the model or thinking level for one assignment. The launcher's `--model` and `--thinking` flags apply to the interactive lead. An unknown child model fails explicitly. Pi may adapt thinking levels to model support.
+Custom profiles inherit from a built-in profile. They can change `model`, `thinking`, `instructions`, `tools`, and `capabilities`. The capabilities are `delegate`, `edit` and `verify`. Accepting or rejecting a patch needs `delegate` and `edit`. Every role can publish artifacts. Only the operator configures child models and thinking levels. Assignments choose a profile. This also applies to nested delegation. The launcher's `--model` and `--thinking` flags apply to the interactive lead. An unknown child model fails explicitly. Pi may adapt thinking levels to model support.
 
-The [permission rules](core/permissions.ts) combine the profile, workspace and actor. A child with the `lead` profile still has a parent. Only the root can create, select, reopen, initialize or finish a job.
+The [permission rules](core/permissions.ts) combine the profile, workspace and actor. The `lead` profile is reserved for the root. Only the root can create, select, reopen, initialize or finish a job.
+
+Both additional settings in the example are optional.
+
+- `maxConcurrentChildren` limits active children across this session’s entire tree. The default is unlimited. Waiting on a question or other children releases the slot, so a domain lead can supervise workers even at a limit of one. Worktree preparation runs in groups of up to four concurrent operations per dispatch. The execution limit does not cap disk usage or total spend.
+- `verifyTimeoutMinutes` stops a `verify` command that runs longer and records it as a failed check. The default is 30 minutes. A request that cannot start a command, such as one with no command and no required check, keeps the previous result.
+- `requiredChecks` maps the absolute path of the original checkout root to an exact command. A configured job can run `{"action":"verify"}` to use it. Other checks can still run. Only a successful required command on the current combined tree permits `finish`. With no mapping, the lead chooses the command. Configuration comes from the agent directory. Restart after edits.
 
 | Default profile | Workspace | Job actions | Can delegate |
 | --- | --- | --- | --- |
@@ -127,50 +137,65 @@ Seven tools provide the model interface.
 | Tool | Purpose |
 | --- | --- |
 | `job` | Create, select, reopen, initialize, publish, snapshot, accept (a batch), reject, verify, or finish within the caller's capabilities |
-| `delegate` | Dispatch one or more assignments, returning IDs immediately |
-| `inspect` | Retrieve inventory, exact artifacts, full results, traces, or earlier tool output by call ID, with paging |
+| `delegate` | Launch parallel assignments with shared or individual inputs. Set `wait` to collect in the same call |
+| `inspect` | Show load and inventory, filter by `active`, `patches`, `attention` or `stale`, or page through an ID, trace or prior tool result |
 | `await_results` | Collect selected children, the next result, or all uncollected children. Returns early when a child asks a question |
 | `ask` | Ask the parent for a decision and wait for the answer. The root asks you |
-| `message` | Answer a waiting direct child, or correct any running descendant |
+| `message` | Answer a waiting direct child, grant it revised inputs or steer a running descendant |
 | `cancel` | Cancel a subtree |
 
-Children start with their role, assignment, original job requirements, selected artifacts, and trusted root project instructions when available. Parent transcripts stay separate. Read-only reviewers get no shell. For isolated tests, give a reviewer `workspace: "snapshot"` and the exact patch reference from a worker or `job snapshot`. These references include the Git tree to test. A manually published diff has no tree. The parent assigns file or directory scope to a worker. A domain lead can narrow that scope for descendants.
+### What reaches each model
 
-### What the lead passes to a worker
+Built-in role text lives in [config.ts](core/config.ts). [context.ts](pi/context.ts) adds common guidance for leads and children. The root receives Factory’s Pi prompt section alongside its normal Pi instructions. Each child starts a separate Pi session with its role, assignment, original job requirements, selected artifacts and the trusted `AGENTS.md` at its workspace root when present. The parent conversation, `APPEND_SYSTEM.md`, user extensions and skills stay out of child sessions. Matching memory is added only to outgoing requests.
 
-The lead decides whether delegation is worth the cost. A small edit can stay with the lead. For a larger task, the lead settles the design, identifies independent changes and chooses a capable profile. The default model usually suffices for a well-defined edit. A lead can increase model effort for unresolved complexity or risk. Review remains optional.
+All artifact previews share 4,500 characters per assignment. The full text stays available by exact ID through `inspect`. Large older tool outputs become pointers after three lead turns or eight child turns. Pi keeps the full results in the original session.
 
-For example, the lead could send this `delegate` request for the pagination fix. Only `profile` and `objective` are required. A scout can take a short question.
+### Planning and dispatch
+
+For substantial work, write the decisions once. Publish a plan with the interface, reasons, examples, failure cases, unknowns and checks that matter to downstream workers. Use a domain lead where an area needs its own design judgment. Group a long list of requests by file ownership and account for every item. For example, twenty UI fixes touching four components might need four workers. Tightly coupled changes can stay with one owner.
+
+For the pagination example, suppose `job publish` returned `a-123@1`. The following `delegate` call shares that plan with two workers.
 
 ```json
 {
-  "assignments": [{
-    "profile": "worker",
-    "objective": "Continue fetching after an empty page with a valid cursor.",
-    "decisions": ["Stop when the cursor is absent. Keep the existing loop guard."],
-    "references": ["src/client.ts#fetchPage", "test/pagination.test.ts"],
-    "scope": ["src/client.ts"],
-    "acceptance": ["Run the pagination tests. Confirm the next page's records are returned."],
-    "escalateIf": ["The API uses an empty cursor to mean something other than end of results."]
-  }]
+  "inputs": ["a-123@1"],
+  "wait": true,
+  "assignments": [
+    {
+      "profile": "worker",
+      "objective": "Follow the cursor across empty pages.",
+      "scope": ["src/client.ts"],
+      "references": ["src/client.ts#fetchPage"],
+      "acceptance": ["Keep the loop guard and public signature."]
+    },
+    {
+      "profile": "worker",
+      "objective": "Cover a blank page followed by records, and a repeated cursor.",
+      "scope": ["test/pagination.test.ts"]
+    }
+  ]
 }
 ```
 
-`references` point to useful examples. They grant no write access. `scope` lists writable files or directories. Use `inputs` for exact artifact revisions, such as a reviewed plan. A child returns `completed` or `failed`, with the `decisions` it made on its own and its `findings`. Partial work from a failed run stays in its private directory and cannot be accepted.
+Only `profile` and `objective` are required per assignment. Use `scope` for allowed file or directory paths, `references` for examples and individual `inputs` for additional evidence. Editable children receive independent worktrees from one parent snapshot. A read-only reviewer has no shell. For isolated tests, give the reviewer `workspace: "snapshot"` and one exact patch reference from a worker or `job snapshot`.
 
-A missing `submit_result` call or edits outside the scope go back to the same child first, up to two times. The parent only sees the problem if the child cannot fix it.
+The default reply lists each launch ID or error in request order. With `wait: true` a successful launch returns collected `results` and `outstanding` IDs, waking early on a question. A launch error returns the launch list immediately. Successful siblings keep running. Use `await_results` to continue after a question or collect detached work. Large digests retain questions, problems and patch IDs. Inspect individual runs for exact evidence.
 
-### Escalation: only contract changes move up
+### Revisiting a decision
 
-Every layer applies the same rule. Its contract is its assignment: objective, decisions, constraints, scope and acceptance. For the root, it is your original requirements. A layer decides anything inside its contract and lists those choices under `decisions`. It uses `ask` only when an answer would change its contract, an `escalateIf` condition applies, or the choice is costly to reverse.
+Workers choose local details and report consequential choices. When a design fails, the worker calls `ask` with evidence, impact and an alternative. The nearest responsible lead evaluates the evidence independently. For example, it can overturn a plan to stop at an empty page after confirming that the server returned a continuation cursor.
 
-`ask` keeps the asking child's session alive while it waits, so no work is lost. The parent sees the question in `await_results` with status `waiting`. It answers with `message`, or forwards a decision it may not make with its own `ask`, then relays the answer.
+To change a shared plan, the author publishes a new revision with `previous: "a-123@1"`. The parent sends each affected live direct child a `message` such as `{"id":"run-123","text":"Follow the cursor. The fixture reproduces the missing records.","inputs":["a-123@2"]}`. Original revisions remain readable. Other workers and earlier reviews keep their pins and show stale dependencies. Use `inspect` with `filter: "stale"` to decide which work to revisit. Changing write scope requires a new assignment. A grant never changes a profile or widens permissions.
 
-With three tiers, a worker's question about a helper name stops at its domain lead. A question that would change the public API goes on to the primary lead. Only a question that changes your requirements reaches you, as a dialog that pauses the lead. In `--print` and JSON modes there is no dialog: the lead decides within the original requirements and reports the assumption. A parent that tries to finish twice while ignoring the same question sends the child that fallback answer.
+A child waits in its existing session. An issue beyond the parent’s authority goes up through `ask`. Only the root asks the user about changed requirements or irreversible choices. Without a dialog the root stays within the original request and reports assumptions. A parent that twice tries to finish while ignoring a question sends a fallback answer.
 
-To decline a patch, its parent calls `job` with `{"action":"reject","id":"run-123","reason":"Drops the next page."}`. This keeps the patch and worktree for inspection and prevents future acceptance. A corrected assignment can set `"reassigns":"run-123"`. It starts from the parent's current tree. Restate the corrected decisions, scope and inputs. The previous transcript and changes are never copied automatically.
+### Integration and verification
 
-Publishing a plan or taking a combined diff snapshot returns an immutable reference. To revise it, pass the previous reference to the same action. Earlier reviews keep their original inputs and show a stale dependency. Leads choose when to seek another review. There are no factory-imposed limits on agent count, delegation depth or spending. Children use Pi's default provider retries, so rate limits during wide fan-out are retried before a run fails. Each child ends its turn by calling `submit_result`. Large batches get a compact digest and remain inspectable. Large tool outputs older than the last few turns (three for the lead, eight for children) are shortened in later requests, while the full session retains the evidence.
+Children end with `submit_result`. Missing submissions and out-of-scope edits go back to the same child for up to two repairs. Pi handles transient provider retries. Failed work remains inspectable in its private directory.
+
+After reviewing candidates, call `job` with `{"action":"accept","ids":["run-123","run-456"],"command":"npm test"}`. Acceptance stops at the first conflict. Earlier patches stay applied and the remaining IDs are returned. The command runs once after the whole batch succeeds. A failed check leaves the edits available for repair. Omit `command` for acceptance alone. Finishing always requires a separate `job finish`.
+
+To decline a patch, call `job` with `{"action":"reject","id":"run-123","reason":"Drops the next page."}`. A replacement can set `"reassigns":"run-123"`. It starts from the parent’s current tree, so restate the scope and revised inputs. The old worktree and evidence remain available.
 
 ## Rebuild and test
 
@@ -183,12 +208,4 @@ Use Linux, Bash, Git, Node 24 or later, npm, `fd`, and `rg`. Set a local Git aut
 
 Setup preserves an existing launcher or configuration. It adds a symlink in `~/.local/bin` when absent. The repository must remain at the linked location. You can always use the absolute path to `bin/pi-factory`. To upgrade Pi, change the pinned `@earendil-works/*` versions in the root `package.json`, run `npm install --ignore-scripts` and then `./check.sh`.
 
-The [test map](ARCHITECTURE.md#testing-a-change) explains what each suite covers. The harness tests use temporary Git repositories, separate Pi sessions, and Pi's local faux provider. To try the delegated terminal path without an API key, run the following from the repository root. It performs a read-only scripted assignment.
-
-```sh
-FACTORY_TEST_CASE=delegate ./bin/pi-factory --offline --no-skills \
-  --model faux/faux-1 --thinking off -e "$PWD/factory/test/provider.ts" \
-  --print "Run the offline scout test"
-```
-
-`--offline` disables Pi's startup network activity. The explicit faux provider makes this example local. A normal model prompt can incur provider charges even when Pi is in offline startup mode.
+The [test map](ARCHITECTURE.md#testing-a-change) explains what each suite covers. The harness tests use temporary Git repositories, separate Pi sessions, and Pi's local faux provider. To exercise the launcher, parallel dispatch, revision grants and combined verification without credentials, run `./check.sh factory/test/cli.test.ts factory/test/orchestration.test.ts`. The CLI fixture configures both the root and the child with faux models in a temporary agent directory. Pi’s `--offline` flag alone only disables startup network activity.

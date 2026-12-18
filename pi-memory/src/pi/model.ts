@@ -1,5 +1,6 @@
 // Use the host's authenticated registry. Resolve the selected provider only after claiming work.
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { InvalidDream } from "../dreaming/validation.ts";
 import type { DreamModel } from "../host.ts";
 
 export function selectedModel(registry: ModelRegistry, name: string) {
@@ -20,8 +21,10 @@ export function modelAdapter(registry: () => Promise<ModelRegistry>): DreamModel
 				systemPrompt: instructions,
 				messages: [{ role: "user", content: JSON.stringify(input), timestamp: Date.now() }],
 			},
-			{ signal: AbortSignal.timeout(180000), maxTokens: 4096 },
+			{ signal: AbortSignal.timeout(180000), maxTokens: 16384 },
 		);
+		// A truncated answer is unusable output. Provider failures stay ordinary errors and never quarantine evidence.
+		if (response.stopReason === "length") throw new InvalidDream("Dream response exceeded the output limit.");
 		if (response.stopReason !== "stop")
 			throw new Error(
 				`Dream model stopped: ${response.stopReason}. Check the model, credentials and context limit.`,

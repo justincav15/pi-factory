@@ -1,10 +1,11 @@
 // Job actions share one Pi tool. Each role sees help and fields only for the actions it can use.
 import { defineTool, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
+import { LEAD } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import * as jobs from "../core/jobs.ts";
-import type { JobAction } from "../core/permissions.ts";
-import { toolOutput } from "./context.ts";
+import { type JobAction, jobRules } from "../core/permissions.ts";
+import { delivery, toolOutput } from "./context.ts";
 
 const optionalString = Type.Optional(Type.String());
 const fields = {
@@ -23,41 +24,11 @@ const fields = {
 	reason: optionalString,
 };
 
-interface ActionHelp {
-	help: string;
-	fields: (keyof typeof fields)[];
-}
-
-const actions: Record<JobAction, ActionHelp> = {
-	select: { help: "Select a job by id, or omit id to read the original checkout.", fields: ["id"] },
-	create: {
-		help: "Create a task branch with objective and original requirements, from HEAD or another job via from.",
-		fields: ["objective", "requirements", "from"],
-	},
-	reopen: { help: "Reopen a finished job by id.", fields: ["id"] },
-	finish: { help: "Finish commits verified work locally with an optional title.", fields: ["title"] },
-	init: { help: "Init creates an empty Git base after the user confirms.", fields: [] },
-	publish: {
-		help: "Publish kind, title, content, summary and inputs. Supply previous artifact@revision to revise.",
-		fields: ["kind", "title", "content", "summary", "inputs", "previous"],
-	},
-	snapshot: {
-		help: "Snapshot the current diff and tree for review, optionally revising previous.",
-		fields: ["title", "inputs", "previous"],
-	},
-	accept: {
-		help: "Accept direct children's patches by ids, in order, stopping at the first conflict. Repeat to reconcile a pending integration.",
-		fields: ["ids"],
-	},
-	reject: { help: "Reject a direct child's patch by id with a reason. Files are retained.", fields: ["id", "reason"] },
-	verify: { help: "Verify with command and store evidence for the current tree.", fields: ["command"] },
-};
-
 const argumentsSchema = Type.Object(fields);
 type JobRequest = Static<typeof argumentsSchema> & { action: JobAction };
 
 function parameters(allowed: JobAction[]) {
-	const keys = new Set(allowed.flatMap((name) => actions[name].fields));
+	const keys = new Set(allowed.flatMap((name) => jobRules[name].fields));
 	const selected = Type.Pick(argumentsSchema, [...keys]);
 	return Type.Object({ action: Type.Enum(allowed, { type: "string" }), ...selected.properties });
 }
@@ -67,11 +38,20 @@ export function jobTool(getFactory: () => Factory, actor: string, allowed: JobAc
 		name: "job",
 		label: "Job",
 		executionMode: "sequential",
-		description: allowed.map((name) => actions[name].help).join(" "),
+		description: [
+			...allowed.map((name) => jobRules[name].help),
+			...(allowed.includes("accept") && allowed.includes("verify")
+				? ["Supply command on accept to verify after the whole batch succeeds."]
+				: []),
+		].join(" "),
 		parameters: parameters(allowed),
 		async execute(_id, params, signal, _update, ctx) {
 			if (!allowed.includes(params.action)) throw new Error("Action unavailable.");
-			return toolOutput(await executeJob(getFactory(), actor, params, ctx, signal));
+			const factory = getFactory();
+			const result = await executeJob(factory, actor, params, ctx, signal);
+			if (actor === LEAD && typeof result === "object" && "branch" in result)
+				return toolOutput({ ...result, requiredCheck: await factory.requiredCheck(result) });
+			return params.action === "accept" ? delivery(result) : toolOutput(result);
 		},
 	});
 }
@@ -115,29 +95,16 @@ async function executeJob(
 			});
 		}
 		case "accept":
-			return acceptAll(factory, actor, params.ids ?? []);
+			return params.command === undefined
+				? jobs.acceptAll(factory, actor, params.ids ?? [], signal)
+				: jobs.acceptAndVerify(factory, actor, params.ids ?? [], required(params.command, "command"), signal);
 		case "reject":
 			return jobs.reject(factory, actor, required(id, "assignment id"), required(params.reason, "reason"));
 		case "verify":
-			return jobs.verify(factory, actor, required(params.command, "command"), signal);
+			return jobs.verify(factory, actor, params.command, signal);
 		case "finish":
 			return jobs.finish(factory, title);
 	}
-}
-
-// One call integrates a batch, saving the lead a turn per patch. Later patches wait for a resolved conflict.
-export async function acceptAll(factory: Factory, actor: string, ids: string[]) {
-	if (!ids.length) throw new Error("Specify assignment ids.");
-	const accepted: { id: string; tree?: string; error?: string }[] = [];
-	for (const id of ids) {
-		try {
-			accepted.push({ id, tree: await jobs.accept(factory, actor, id) });
-		} catch (error) {
-			accepted.push({ id, error: String(error) });
-			break;
-		}
-	}
-	return accepted;
 }
 
 function required(value: string | undefined, name: string) {

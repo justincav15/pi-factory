@@ -1,10 +1,10 @@
 // Interactive commands and status rendering. Print and JSON mode use Pi's native output.
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { LEAD, openQuestion } from "../core/contracts.ts";
+import { LEAD, runStatus } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import type { SessionState } from "../core/state.ts";
-import { artifactList, brief, inspect } from "../core/views.ts";
+import { artifactList, brief, inspect, loadView } from "../core/views.ts";
 import { reportCommand } from "./report.ts";
 
 export function displayStatus(ctx: ExtensionContext, state: SessionState) {
@@ -12,12 +12,12 @@ export function displayStatus(ctx: ExtensionContext, state: SessionState) {
 	const job = state.activeJobId ? state.job() : undefined;
 	const runs = [...state.runs.values()];
 	const live = runs.filter((run) => !run.result);
-	const waiting = live.filter((run) => openQuestion(run)).length;
-	const cost = runs.reduce((total, run) => total + run.cost, 0);
+	const { running, queued, waiting, cost } = loadView(state, LEAD);
 	const stats = [
 		"factory",
 		job?.branch ?? "no job",
-		`${live.length} running`,
+		`${running} running`,
+		...(queued ? [`${queued} queued`] : []),
 		...(waiting ? [`${waiting} waiting`] : []),
 		`$${cost.toFixed(4)} delegated`,
 	];
@@ -51,12 +51,13 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 		});
 	}
 
-	command("factory", "Show factory configuration, session and commands", (factory) =>
+	command("factory", "Show factory configuration, session and commands", async (factory) =>
 		[
 			`Factory · ${join(agentDir, "factory.json")}`,
 			...Object.entries(factory.profiles).map(([name, profile]) => `${name}  ${profile.model}  ${profile.thinking}`),
 			"/report [job-id|session] [page]  /jobs  /agents  /artifacts  /inspect <id>",
 			"/message <id> <text>  /cancel <id>",
+			`Concurrent children: ${factory.slots.limit ?? "unlimited"} · Required check: ${(await factory.requiredCheck()) ?? "agent choice"}`,
 			`Shared from checkout: ${factory.sharedPatterns.join(", ") || "none"}`,
 			`Session data ${factory.state.directory}`,
 			"Trusted local worktrees. Shell commands can access the host.",
@@ -100,12 +101,10 @@ function listAgents(state: SessionState) {
 	const lines: string[] = [];
 	function walk(parent: string, padding: string) {
 		for (const run of state.children(parent)) {
-			const status = run.rejection
-				? "rejected"
-				: (run.result?.status ?? (openQuestion(run) ? "waiting" : "running"));
+			const status = run.rejection ? "rejected" : runStatus(run);
 			const cost = run.cost.toFixed(4);
 			lines.push(
-				`${padding}${run.id} ${run.assignment.profile} ${status} $${cost} ${brief(run.assignment.objective, 60)}`,
+				`${padding}${run.id} ${run.assignment.profile} ${status} ${Math.round(((run.ended ?? Date.now()) - run.started) / 1000)}s ${run.tokens} tokens $${cost} ${brief(run.assignment.objective, 60)}`,
 			);
 			walk(run.id, `${padding}  `);
 		}

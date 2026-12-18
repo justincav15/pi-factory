@@ -313,7 +313,9 @@ test("a parent that tries to finish twice past an open question gives the child 
 
 test(
 	"an already cancelled question never blocks its parent or creates a waiting record",
-	{ timeout: 5000 },
+	{
+		timeout: 5000,
+	},
 	async (t) => {
 		const { factory, host } = await fixture(t);
 		host.execute = async (runtime, run) => {

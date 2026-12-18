@@ -35,6 +35,10 @@ export interface ArtifactDraft {
 type RunUpdate = Partial<
 	Pick<
 		Run,
+		| "grants"
+		| "phase"
+		| "queuedAt"
+		| "queueMs"
 		| "trace"
 		| "check"
 		| "result"
@@ -202,6 +206,12 @@ export class SessionState {
 		return this.ownedRefs.get(actor)?.slice() ?? [];
 	}
 
+	/** The v1 journal stores a candidate's file path. Tools need its immutable public reference. */
+	patchRef(run: Run) {
+		const path = run.candidate?.patch;
+		if (path) return run.result?.artifacts.find((key) => this.artifacts.get(key)?.reference === path);
+	}
+
 	artifact(key: ArtifactRef): Artifact {
 		const artifact = this.artifacts.get(key);
 		if (!artifact) throw new Error(`Unknown reference ${key}. Use an exact artifact reference such as a-123@1.`);
@@ -211,7 +221,12 @@ export class SessionState {
 	/** Apply the same visibility rule to inspection, publication and delegation. */
 	artifactFor(actor: string, key: ArtifactRef): Artifact {
 		const artifact = this.artifact(key);
-		if (actor === LEAD || artifact.owner === actor || this.run(actor).assignment.inputs.includes(key))
+		if (
+			actor === LEAD ||
+			artifact.owner === actor ||
+			this.run(actor).assignment.inputs.includes(key) ||
+			this.run(actor).grants?.some((grant) => grant.inputs.includes(key))
+		)
 			return artifact;
 		if (artifact.owner === LEAD) throw new Error(`Artifact ${key} was not assigned to this agent.`);
 		this.child(actor, artifact.owner, "descendant");

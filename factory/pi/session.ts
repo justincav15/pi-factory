@@ -44,7 +44,12 @@ export function startSession(
 			},
 			pi.events,
 		),
-		verify: (cwd, command, signal) => pi.exec("bash", ["-o", "pipefail", "-c", command], { cwd, signal }),
+		verify: (cwd, command, signal) =>
+			pi.exec("bash", ["-o", "pipefail", "-c", command], {
+				cwd,
+				signal,
+				timeout: config.verifyTimeoutMinutes * 60_000,
+			}),
 		onVerification: (result) => pi.events.emit("factory:verification", result),
 	});
 

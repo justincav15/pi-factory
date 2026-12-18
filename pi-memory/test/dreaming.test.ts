@@ -37,6 +37,7 @@ function fixture(t: TestContext) {
 	function episode(name: string, outcomes = [true], used: string[] = []) {
 		const ep: Episode = {
 			id: `episode/${name}`,
+			userText: "Check the local suite.",
 			text: "User\nCheck the local suite.\nResponse\nCompleted.",
 			session: name,
 			file: `/private/${name}.jsonl`,
@@ -80,6 +81,7 @@ function topic(id: string) {
 		op: "upsert",
 		id: "suite",
 		summary: "Project verification",
+		basis: "check",
 		evidence: [id],
 		knowledge: { kind: "topic", facts: ["Passed check: npm run check"] },
 	};
@@ -127,11 +129,13 @@ test("only new evidence goes into dreaming, and no matching work means zero mode
 test("a learned playbook publishes at once, survives a fixed failure and is suspended by an unresolved one", async (t) => {
 	const { store, episode, dream, core } = fixture(t);
 	await dream(answer([skill(episode("first").id)]));
-	assert.match(core(), /check-tree/);
+	assert.doesNotMatch(core(), /check-tree/);
+	assert.deepEqual(store.search({ project }, "verify"), ["check-tree"]);
 	assert.equal(store.read({ project }, "check-tree")?.knowledge.kind, "skill");
 	episode("fixed", [false, true]);
 	await dream(answer([]));
-	assert.match(core(), /check-tree/);
+	assert.doesNotMatch(core(), /check-tree/);
+	assert.deepEqual(store.search({ project }, "verify"), ["check-tree"]);
 	episode("broken", [true, false]);
 	await dream(answer([]));
 	assert.equal(core(), "");
@@ -157,7 +161,9 @@ test("forged fields cannot approve, change scope or cite evidence outside the ba
 		dream(answer([{ ...topic("episode/two"), knowledge: { kind: "topic", facts: ["token=abc123"] } }])),
 		/sensitive/,
 	);
-	assert.equal(store.queue.pending(project, 10).length, 1);
+	// The third invalid answer quarantines the batch instead of retrying it forever. Nothing was acknowledged.
+	assert.equal(store.queue.pending(project, 10).length, 0);
+	assert.equal(store.queue.status(project).quarantined, 1);
 	assert.equal(store.history(project, "suite").length, 1);
 });
 
@@ -365,6 +371,55 @@ test("revoked episodes stay pending without starving trusted work later in the s
 	assert.ok(store.queue.pending(project, 20).every((ep) => ep.id !== eligible.id));
 });
 
+test("a scheduled run with only unreadable evidence waits a full interval before the timer starts Pi again", async (t) => {
+	const { store, home, episode } = fixture(t);
+	saveSettings(home, settings);
+	const gate = () => spawnSync(process.execPath, [join(import.meta.dirname, "../src/pi/due.mjs"), home]).status;
+	episode("revoked");
+	simulateWorker(home, "UPDATE projects SET lastRun=0");
+	assert.equal(gate(), 0);
+	const result = await runDream(store, project, {
+		settings,
+		scheduled: true,
+		allowed: () => false,
+		complete: async () => assert.fail("No eligible evidence needs a model."),
+	});
+	assert.match(result, /No eligible/);
+	assert.equal(store.queue.status(project).pending, 1);
+	assert.equal(gate(), 1);
+});
+
+test("a batch that keeps producing invalid output is quarantined so later evidence can proceed", async (t) => {
+	const { store, episode, dream } = fixture(t);
+	const stuck = Array.from({ length: 12 }, (_, i) => episode(`stuck-${i}`));
+	const later = episode("later");
+	const invalid: DreamModel = async () => response({ changes: "not a list" });
+	await assert.rejects(
+		dream(async () => {
+			throw new Error("provider outage");
+		}),
+		/outage/,
+	);
+	for (let i = 0; i < 2; i++) await assert.rejects(dream(invalid), /at most 12/);
+	assert.equal(store.queue.status(project).quarantined, 0);
+	await assert.rejects(dream(invalid), /at most 12/);
+	assert.deepEqual(store.queue.status(project), {
+		...store.queue.status(project),
+		pending: 1,
+		quarantined: stuck.length,
+	});
+	let seen = "";
+	await dream(async (_model, prompt, input) => {
+		if (prompt !== curation) seen = JSON.stringify(input);
+		return response(prompt === curation ? { essentials: [], retire: [] } : { changes: [] });
+	});
+	assert.match(seen, new RegExp(later.id));
+	assert.doesNotMatch(seen, /stuck-/);
+	assert.equal(store.queue.status(project).pending, 0);
+	store.setChat(project, "stuck-0", false);
+	assert.equal(store.queue.status(project).quarantined, stuck.length - 1);
+});
+
 test("an expired worker cannot publish or acknowledge its snapshot", async (t) => {
 	const { store, episode, core } = fixture(t);
 	const ep = episode("late");
@@ -397,4 +452,77 @@ test("quarantined documents cannot leak back into later dream prompts", async (t
 		assert.doesNotMatch(JSON.stringify(input), /quarantined text/);
 		return response({ changes: [] });
 	});
+});
+
+test("a dream separates user statements, check outcomes and assistant guesses, even against bad curation", async (t) => {
+	const { store, episode, dream, core } = fixture(t);
+	const ep = episode("source");
+	const user = {
+		...topic(ep.id),
+		id: "decision",
+		basis: "user",
+		knowledge: { kind: "topic", facts: ["Check the local suite."] },
+	};
+	const observation = {
+		...topic(ep.id),
+		id: "pagination",
+		basis: "observation",
+		knowledge: { kind: "topic", facts: ["The old adapter stopped on empty pages."] },
+		context: "The API sometimes returns an empty page with a cursor.",
+		alternative: "Test following the cursor until it is absent.",
+	};
+	const hypothesis = { ...observation, basis: "hypothesis", id: "possible-fix" };
+	await dream(async (_model, prompt, input) => {
+		if (prompt === curation) return response({ essentials: ["pagination", "possible-fix", "decision"] });
+		assert.deepEqual(input, {
+			episodes: [
+				{
+					id: ep.id,
+					userText: ep.userText,
+					assistantText: "Completed.",
+					checks: [{ command: "npm run check", passed: true }],
+					used: [],
+				},
+			],
+			documents: [],
+		});
+		return response({ changes: [user, observation, hypothesis] });
+	});
+	assert.deepEqual(store.essentials(project), ["decision"]);
+	assert.match(core(), /\[user\] decision — Check the local suite\./);
+	assert.doesNotMatch(core(), /pagination|possible-fix|cursor/);
+	assert.deepEqual(store.search({ project }, "cursor").sort(), ["pagination", "possible-fix"]);
+	assert.equal(store.read({ project }, "pagination")?.alternative, observation.alternative);
+	assert.equal(store.read({ project }, "possible-fix")?.basis, "hypothesis");
+	const later = episode("later");
+	await dream(answer([{ ...observation, id: "decision", evidence: [later.id] }]));
+	assert.equal(store.current(project, "decision")?.basis, "user");
+	assert.equal(store.history(project, "decision").length, 1);
+});
+
+test("invented user claims and superseded passes cannot acquire trusted attribution", async (t) => {
+	const { store, episode, dream } = fixture(t);
+	const ep = episode("end-failed", [true, false]);
+	const forged = { ...topic(ep.id), basis: "user", knowledge: { kind: "topic", facts: ["Completed."] } };
+	await assert.rejects(dream(answer([forged])), /Unsubstantiated user/);
+	await assert.rejects(dream(answer([topic(ep.id)])), /Unsubstantiated check/);
+	await assert.rejects(
+		dream(answer([{ ...topic(ep.id), basis: "observation", alternative: "token=abc123" }])),
+		/sensitive/,
+	);
+	assert.deepEqual(store.list(project), []);
+	assert.deepEqual(store.queue.status(project), { ...store.queue.status(project), pending: 0, quarantined: 1 });
+});
+
+test("an unresolved failure suspends an automatically recalled check fact", async (t) => {
+	const { store, episode, dream, core } = fixture(t);
+	const ep = episode("passed");
+	await dream(async (_model, prompt) =>
+		response(prompt === curation ? { essentials: ["suite"] } : { changes: [topic(ep.id)] }),
+	);
+	assert.match(core(), /Passed check/);
+	episode("regressed", [false]);
+	await dream(answer([]));
+	assert.equal(core(), "");
+	assert.equal(store.current(project, "suite")?.status, "review");
 });

@@ -17,6 +17,7 @@ export interface DreamUsage {
 }
 
 const leaseDurationMs = 10 * 60 * 1000;
+const maxAttempts = 3;
 
 export class DreamQueue {
 	private readonly db: DatabaseSync;
@@ -33,9 +34,13 @@ export class DreamQueue {
 	}
 
 	status(project: string) {
-		const pending = this.db.prepare("SELECT count(*) AS n FROM episodes WHERE project=? AND pending=1").get(project);
+		const counts = this.db
+			.prepare(
+				"SELECT count(*) FILTER (WHERE pending=1) AS pending, count(*) FILTER (WHERE pending=2) AS quarantined FROM episodes WHERE project=?",
+			)
+			.get(project);
 		const recent = this.db.prepare("SELECT * FROM dreams WHERE project=? ORDER BY rowid DESC LIMIT 1").get(project);
-		return { pending: Number(pending?.n), recent };
+		return { pending: Number(counts?.pending), quarantined: Number(counts?.quarantined), recent };
 	}
 
 	/** Freeze a finite set of eligible episodes. An inaccessible worktree cannot block its siblings. */
@@ -79,6 +84,24 @@ export class DreamQueue {
 	acknowledge(project: string, batch: Episode[]) {
 		const finish = this.db.prepare("UPDATE episodes SET pending=0 WHERE project=? AND id=?");
 		for (const episode of batch) finish.run(project, episode.id);
+	}
+
+	/**
+	 * Count unusable model output against each episode in the batch. Quarantine (pending=2) a batch that keeps failing,
+	 * so the next run reaches later evidence instead of paying for the same failure every interval.
+	 */
+	fail(project: string, batch: Episode[]) {
+		const attempt = this.db.prepare(
+			`UPDATE episodes SET data=json_set(data,'$.attempts',coalesce(json_extract(data,'$.attempts'),0)+1),
+            pending=CASE WHEN coalesce(json_extract(data,'$.attempts'),0)+1>=? THEN 2 ELSE pending END
+            WHERE project=? AND id=? AND pending=1`,
+		);
+		for (const episode of batch) attempt.run(maxAttempts, project, episode.id);
+	}
+
+	/** Pending evidence nobody may read yet still starts a new interval, so the timer does not start Pi every check. */
+	defer(project: string, now: number) {
+		this.db.prepare("UPDATE projects SET lastRun=? WHERE project=? AND expires<=?").run(now, project, now);
 	}
 
 	/** Failures also start a new interval so a provider outage cannot trigger a paid retry loop. */

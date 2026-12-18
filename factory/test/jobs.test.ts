@@ -1,10 +1,10 @@
+// Verify job isolation, patch recovery and combined checks in temporary Git repositories.
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { agentResult, LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
-import { acceptAll } from "../pi/job-tool.ts";
 import { git, head, initialize, workingTree } from "../workspace/git.ts";
 import { applyIntegration, prepareIntegration } from "../workspace/patches.ts";
 import { fixture } from "./fixture.ts";
@@ -39,6 +39,19 @@ test("dirty original stays untouched across independent, dependent and reopened 
 	assert.equal(resumed.state.job(job.id).commit, finished.commit);
 	assert.equal((await jobs.reopen(resumed, job.id)).cwd, job.cwd);
 	await assert.rejects(async () => jobs.finish(resumed), /verification/);
+});
+
+test("a verify request that cannot run and reopening an open job keep the passing check", async (t) => {
+	const { factory } = await fixture(t);
+	const job = await jobs.create(factory, { objective: "Keep evidence" });
+	const passed = await jobs.verify(factory, LEAD, "true");
+	assert.equal(passed.passed, true);
+	await assert.rejects(async () => jobs.verify(factory, LEAD), /Specify a verification command/);
+	assert.equal(factory.state.job().check?.evidence, passed.evidence);
+	jobs.select(factory, LEAD);
+	assert.equal((await jobs.reopen(factory, job.id)).check?.evidence, passed.evidence);
+	assert.equal(factory.state.activeJobId, job.id);
+	assert.ok((await jobs.finish(factory)).commit);
 });
 
 test("parallel candidates integrate serially, overlapping edits are retained, acceptance is idempotent", async (t) => {
@@ -299,7 +312,7 @@ test("a batch acceptance applies patches in order and stops at the first conflic
 	const start = (file: string) => factory.delegate(LEAD, { profile: "worker", objective: file });
 	const ids = [await start("one.txt"), await start("example.txt"), await start("example.txt"), await start("two.txt")];
 	await factory.collect(LEAD);
-	const results = await acceptAll(factory, LEAD, ids);
+	const results = await jobs.acceptAll(factory, LEAD, ids);
 	assert.deepEqual(
 		results.map((result) => [result.id, Boolean(result.tree), /Overlapping/.test(result.error ?? "")]),
 		[
@@ -309,7 +322,7 @@ test("a batch acceptance applies patches in order and stops at the first conflic
 		],
 	);
 	assert.ok(!existsSync(join(job.cwd, "two.txt")));
-	await acceptAll(factory, LEAD, [ids[3]]);
+	await jobs.acceptAll(factory, LEAD, [ids[3]]);
 	assert.ok(existsSync(join(job.cwd, "two.txt")));
 });
 

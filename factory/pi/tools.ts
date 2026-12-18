@@ -5,13 +5,16 @@ import type { AgentProfile } from "../core/config.ts";
 import { assignmentSchema, LEAD, type QuestionRequest, questionSchema } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import { allowedJobActions } from "../core/permissions.ts";
-import { digest, inspect } from "../core/views.ts";
-import { toolOutput } from "./context.ts";
+import { inspect, loadView, resultView } from "../core/views.ts";
+import { delivery, toolOutput } from "./context.ts";
 import { jobTool } from "./job-tool.ts";
 import { workspaceTools } from "./workspace-tools.ts";
 
 type GetFactory = () => Factory;
 const optionalString = Type.Optional(Type.String());
+const inputRefs = Type.Optional(
+	Type.Array(Type.String({ pattern: "\\S" }), { description: "Exact artifact revisions, e.g. a-123@2." }),
+);
 
 /** Resolve the current factory at call time because Pi can switch sessions without re-registering tools. */
 export function buildTools(getFactory: GetFactory, actor: string, profile: AgentProfile): ToolDefinition[] {
@@ -28,9 +31,10 @@ function inspectTool(getFactory: GetFactory, actor: string) {
 		name: "inspect",
 		label: "Inspect",
 		description:
-			"List jobs, agents and artifacts, or inspect one ID, artifact@revision, child trace, or earlier tool result by call ID. Offset and limit are characters.",
+			"Inspect load and inventory, filtered agents, one ID, artifact@revision, child trace or toolCallId. Offset and limit are characters.",
 		parameters: Type.Object({
 			id: optionalString,
+			filter: Type.Optional(Type.Enum(["active", "stale", "patches", "attention"] as const, { type: "string" })),
 			trace: Type.Optional(Type.Boolean()),
 			toolCallId: optionalString,
 			offset: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -48,7 +52,18 @@ function inspectTool(getFactory: GetFactory, actor: string) {
 				}
 				throw new Error("Tool result was not found in this session branch.");
 			}
-			return toolOutput(inspect(getFactory().state, actor, params.id, params.trace), params.offset, params.limit);
+			const factory = getFactory();
+			const view = inspect(factory.state, actor, params.id, params.trace, params.filter);
+			if (params.id) return toolOutput(view, params.offset, params.limit);
+			return toolOutput(
+				{
+					load: loadView(factory.state, actor, factory.slots.limit),
+					requiredCheck: actor === LEAD ? await factory.requiredCheck() : undefined,
+					inventory: view,
+				},
+				params.offset,
+				params.limit,
+			);
 		},
 	});
 }
@@ -59,19 +74,24 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 			name: "delegate",
 			label: "Delegate",
 			description:
-				"Start one assignment or a parallel batch and return IDs immediately. For workers include settled decisions, references, scope, acceptance and escalateIf. Pin shared evidence via inputs. Scouts and reviewers default to read-only. Use snapshot for isolated review tests. Edits need an open job.",
-			parameters: Type.Object({ assignments: Type.Array(assignmentSchema, { minItems: 1 }) }),
+				"Start parallel assignments. Shared inputs apply to all. Set wait to collect until done, a question or launch error. Edits need a job. Use snapshot with one patch for isolated review tests.",
+			parameters: Type.Object({
+				inputs: inputRefs,
+				assignments: Type.Array(assignmentSchema, { minItems: 1 }),
+				wait: Type.Optional(Type.Boolean()),
+			}),
 			executionMode: "sequential",
-			async execute(_id, params) {
-				const started = [];
-				for (const assignment of params.assignments) {
-					try {
-						started.push({ id: await getFactory().delegate(actor, assignment), profile: assignment.profile });
-					} catch (error) {
-						started.push({ profile: assignment.profile, error: String(error) });
-					}
-				}
-				return toolOutput(started);
+			async execute(_id, params, signal) {
+				const factory = getFactory();
+				const started = await factory.dispatch(actor, params.assignments, params.inputs, signal);
+				if (!params.wait || started.some((item) => "error" in item)) return delivery(started);
+				const ids = started.flatMap((item) => ("id" in item ? [item.id] : []));
+				const results = await factory.collect(actor, { ids, signal });
+				const finished = new Set(results.filter((r) => r.status !== "waiting").map((r) => r.id));
+				return delivery({
+					results: resultView(results),
+					outstanding: ids.filter((id) => !finished.has(id)),
+				});
 			},
 		}),
 		defineTool({
@@ -82,17 +102,17 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 			parameters: Type.Object({ ids: Type.Optional(Type.Array(Type.String())), any: Type.Optional(Type.Boolean()) }),
 			executionMode: "sequential",
 			async execute(_id, params, signal) {
-				return toolOutput(digest(await getFactory().collect(actor, { ...params, signal })));
+				return delivery(resultView(await getFactory().collect(actor, { ...params, signal })));
 			},
 		}),
 		defineTool({
 			name: "message",
 			label: "Message",
-			description: "Answer a waiting direct child's question, or send a correction to any running descendant.",
-			parameters: Type.Object({ id: Type.String(), text: Type.String({ pattern: "\\S" }) }),
+			description: "Answer or steer a child. Grant revised inputs to direct children only.",
+			parameters: Type.Object({ inputs: inputRefs, id: Type.String(), text: Type.String({ pattern: "\\S" }) }),
 			executionMode: "sequential",
 			async execute(_id, params) {
-				const outcome = await getFactory().message(actor, params.id, params.text);
+				const outcome = await getFactory().message(actor, params.id, params.text, params.inputs);
 				return toolOutput(outcome === "answered" ? "Answered. The child continues." : "Steering queued.");
 			},
 		}),
@@ -117,7 +137,7 @@ function askTool(getFactory: GetFactory, actor: string) {
 		description:
 			actor === LEAD
 				? "Ask the user for a decision that changes the original requirements. Waits for the answer."
-				: "Ask your parent for a decision outside your contract. Waits for the answer and keeps your work.",
+				: "Ask your parent to resolve a boundary or reconsider a design. Waits without losing work.",
 		parameters: questionSchema,
 		executionMode: "sequential",
 		async execute(_id, params, signal, _update, ctx) {

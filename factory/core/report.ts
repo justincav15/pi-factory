@@ -1,6 +1,6 @@
 // Derive a job or whole-session report from the lead's measured usage and the latest state of each run.
 import { assertWorkspace, workingTree } from "../workspace/git.ts";
-import type { Job, Run } from "./contracts.ts";
+import { type Job, patchDisposition, runStatus } from "./contracts.ts";
 import type { SessionState } from "./state.ts";
 
 export type FactoryReport = Awaited<ReturnType<typeof buildReport>>;
@@ -8,6 +8,8 @@ export type FactoryReport = Awaited<ReturnType<typeof buildReport>>;
 /** The root's own usage. Only the host can measure it, because the host runs the root conversation. */
 export interface LeadMeasure {
 	elapsedMs: number | null;
+	peakConcurrency: number;
+	verificationFailures: number;
 	lead: {
 		models: string[];
 		tokens: number;
@@ -15,6 +17,7 @@ export interface LeadMeasure {
 		peakContextTokens: number | null;
 		inferenceMs: number | null;
 		turns: number;
+		turnsAfterDelegation: number;
 		userQuestions: number;
 	};
 }
@@ -22,7 +25,7 @@ export interface LeadMeasure {
 /** An omitted job ID includes planning and investigation outside a job. */
 export async function buildReport(
 	state: SessionState,
-	{ lead, elapsedMs }: LeadMeasure,
+	{ lead, elapsedMs, peakConcurrency, verificationFailures }: LeadMeasure,
 	jobId?: string,
 	now = Date.now(),
 ) {
@@ -33,15 +36,29 @@ export async function buildReport(
 	let delegatedCost = 0;
 	let reassignments = 0;
 	let childQuestions = 0;
+	const profiles: Record<string, { tokens: number; cost: number }> = {
+		lead: { tokens: lead.tokens, cost: lead.cost },
+	};
+	const dispatches = new Map<string, number>();
+	let queueMs = 0;
 
 	// Each run already contains its own usage, excluding descendants. Never add the Pi receipts again.
 	for (const run of state.runs.values()) {
 		if (jobId && run.job !== jobId) continue;
 		delegatedTokens += run.tokens;
 		delegatedCost += run.cost;
+		const name = run.assignment.profile;
+		profiles[name] ??= { tokens: 0, cost: 0 };
+		profiles[name].tokens += run.tokens;
+		profiles[name].cost += run.cost;
+		if (run.batch && run.dispatchedAt !== undefined)
+			dispatches.set(run.batch, Math.max(dispatches.get(run.batch) ?? 0, run.started - run.dispatchedAt));
+		const queued =
+			(run.queueMs ?? 0) + (!run.result && run.queuedAt !== undefined ? Math.max(0, now - run.queuedAt) : 0);
+		queueMs += queued;
 		if (run.assignment.reassigns) reassignments++;
 		childQuestions += run.questions.length;
-		const patch = patchStatus(run);
+		const patch = run.candidate && patchDisposition(run);
 		if (patch) patches[patch]++;
 		agents.push({
 			id: run.id,
@@ -50,7 +67,8 @@ export async function buildReport(
 			profile: run.assignment.profile,
 			model: run.profile.model,
 			thinking: run.profile.thinking,
-			status: run.result?.status ?? "running",
+			status: runStatus(run),
+			queueMs: queued,
 			elapsedMs: run.result?.status === "interrupted" ? null : Math.max(0, (run.ended ?? now) - run.started),
 			tokens: run.tokens,
 			cost: run.cost,
@@ -65,6 +83,11 @@ export async function buildReport(
 	return {
 		job: job && { id: job.id, objective: job.objective, branch: job.branch, commit: job.commit },
 		elapsedMs,
+		profiles,
+		peakConcurrency,
+		verificationFailures,
+		queueMs,
+		dispatchMs: [...dispatches.values()].reduce((sum, ms) => sum + ms, 0),
 		lead,
 		agents,
 		tokens,
@@ -81,14 +104,6 @@ export async function buildReport(
 			tree: job.check?.tree,
 		},
 	};
-}
-
-function patchStatus(run: Run) {
-	if (!run.candidate) return undefined;
-	if (run.integrated) return "accepted";
-	if (run.rejection) return "rejected";
-	if (run.pending) return "pending";
-	return "unreviewed";
 }
 
 async function verificationStatus(job: Job) {

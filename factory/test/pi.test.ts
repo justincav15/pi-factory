@@ -1,8 +1,10 @@
+// Exercise actual Pi child sessions against configured offline models.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type TranscriptContext } from "@earendil-works/pi-ai/compat";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { LEAD } from "../core/contracts.ts";
@@ -10,7 +12,16 @@ import * as jobs from "../core/jobs.ts";
 import { childRunner } from "../pi/child-session.ts";
 import { projectMessages } from "../pi/context.ts";
 import { reportFor } from "../pi/report.ts";
-import { fixture } from "./fixture.ts";
+import { fixture as setup } from "./fixture.ts";
+
+async function fixture(t: TestContext) {
+	const result = await setup(t);
+	for (const profile of Object.values(result.profiles)) {
+		profile.model = "faux/faux-1";
+		profile.thinking = "off";
+	}
+	return result;
+}
 
 test("projection keeps recent turns intact and replaces older large outputs with a pointer", () => {
 	const content = "x".repeat(9000);
@@ -54,14 +65,14 @@ test("a child that answers in prose is reminded, then fails instead of completin
 		fauxAssistantMessage("Again."),
 		fauxAssistantMessage("And again."),
 	]);
-	const reminded = await factory.delegate(LEAD, { profile: "scout", model: "faux/faux-1", objective: "Check" });
+	const reminded = await factory.delegate(LEAD, { profile: "scout", objective: "Check" });
 	await factory.collect(LEAD);
 	const result = factory.state.run(reminded).result;
 	assert.equal(result?.status, "completed", result?.summary);
 	assert.deepEqual(result?.findings, ["No issue"]);
 	assert.deepEqual(result?.decisions, ["Skipped docs"]);
 
-	const silent = await factory.delegate(LEAD, { profile: "scout", model: "faux/faux-1", objective: "Check again" });
+	const silent = await factory.delegate(LEAD, { profile: "scout", objective: "Check again" });
 	await factory.collect(LEAD);
 	const failed = factory.state.run(silent).result;
 	assert.equal(failed?.status, "failed");
@@ -78,9 +89,37 @@ test("a child retries a transient provider error instead of failing the assignme
 		fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 overloaded" }),
 		submit({ status: "completed", summary: "Recovered" }),
 	]);
-	const id = await factory.delegate(LEAD, { profile: "scout", model: "faux/faux-1", objective: "Survive" });
+	const id = await factory.delegate(LEAD, { profile: "scout", objective: "Survive" });
 	await factory.collect(LEAD);
 	assert.equal(factory.state.run(id).result?.status, "completed", factory.state.run(id).result?.summary);
+});
+
+test("steering that arrives after a child's last turn reaches it before its result is accepted", async (t) => {
+	const { dir, factory, host, recordUsage } = await fixture(t);
+	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
+	const faux = fauxProvider({ tokensPerSecond: 100000 });
+	runtime.registerNativeProvider(faux.provider);
+	host.execute = childRunner(dir, new ModelRegistry(runtime), false, recordUsage);
+	// The child has finished its turn and is settling its own children when the parent steers.
+	const settle = factory.settle.bind(factory);
+	let steered: string | undefined;
+	factory.settle = async (actor, signal) => {
+		if (actor !== LEAD && !steered) steered = await factory.message(LEAD, actor, "Also check the footer.");
+		return settle(actor, signal);
+	};
+	let followUp = "";
+	faux.setResponses([
+		submit({ status: "completed", summary: "Header checked" }),
+		(ctx) => {
+			followUp = JSON.stringify(ctx.messages.at(-1));
+			return submit({ status: "completed", summary: "Header and footer checked" });
+		},
+	]);
+	const id = await factory.delegate(LEAD, { profile: "scout", objective: "Check header" });
+	await factory.collect(LEAD);
+	assert.equal(steered, "steered");
+	assert.match(followUp, /Also check the footer/);
+	assert.equal(factory.state.run(id).result?.summary, "Header and footer checked");
 });
 
 test("Pi SDK child uses a fresh trace, the chosen model, scoped tools and one usage record per inference", async (t) => {
@@ -88,8 +127,10 @@ test("Pi SDK child uses a fresh trace, the chosen model, scoped tools and one us
 	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
 	const faux = fauxProvider({ tokensPerSecond: 100000 });
 	runtime.registerNativeProvider(faux.provider);
-	host.execute = childRunner(dir, new ModelRegistry(runtime), false, recordUsage);
+	host.execute = childRunner(dir, new ModelRegistry(runtime), true, recordUsage);
+	writeFileSync(join(dir, "APPEND_SYSTEM.md"), "Only the root should see this.");
 	const job = await jobs.create(factory, { objective: "SDK", requirements: "Follow the request precisely." });
+	writeFileSync(join(job.cwd, "AGENTS.md"), "Project convention for greetings.");
 	const plan = jobs.publish(factory, LEAD, {
 		kind: "plan",
 		title: "Contract",
@@ -111,8 +152,6 @@ test("Pi SDK child uses a fresh trace, the chosen model, scoped tools and one us
 	]);
 	const child = await factory.delegate(LEAD, {
 		profile: "worker",
-		model: "faux/faux-1",
-		thinking: "off",
 		objective: "Write file",
 		scope: ["hello.txt"],
 		decisions: ["One greeting per line."],
@@ -125,6 +164,10 @@ test("Pi SDK child uses a fresh trace, the chosen model, scoped tools and one us
 	const run = factory.state.run(child);
 	assert.equal(run.result?.status, "completed", run.result?.summary);
 	assert.ok(request);
+	const system = getCurrentSystemPrompt(request.messages) ?? "";
+	assert.match(system, /Factory worker/);
+	assert.equal(system.split("Project convention for greetings.").length - 1, 1);
+	assert.doesNotMatch(system, /Only the root should see this|Factory lead/);
 	const prompt = request.messages.find((message) => message.role === "user")?.content;
 	const text = typeof prompt === "string" ? prompt : prompt?.find((block) => block.type === "text")?.text;
 	assert.ok(text);
@@ -145,9 +188,9 @@ test("Pi SDK child uses a fresh trace, the chosen model, scoped tools and one us
 	assert.ok(!existsSync(join(job.cwd, "hello.txt")));
 	await jobs.accept(factory, LEAD, child);
 	assert.equal(readFileSync(join(job.cwd, "hello.txt"), "utf8"), "hello\n");
+	factory.profiles.scout.model = "nonexistent/not-real";
 	const bad = await factory.delegate(LEAD, {
 		profile: "scout",
-		model: "nonexistent/not-real",
 		objective: "Unavailable",
 	});
 	await factory.collect(LEAD);
@@ -164,11 +207,10 @@ test("a Pi domain lead rejects a patch and integrates its replacement without du
 	runtime.registerNativeProvider(worker.provider);
 	host.execute = childRunner(dir, new ModelRegistry(runtime), false, recordUsage);
 	const job = await jobs.create(factory, { objective: "Delegate to domain" });
+	factory.profiles.domainLead.model = "supervisor/faux-1";
 	const domain = await factory.delegate(LEAD, {
 		profile: "domainLead",
 		objective: "Own domain",
-		model: "supervisor/faux-1",
-		thinking: "off",
 		scope: ["module"],
 	});
 	const call = (name: string, params: Parameters<typeof fauxToolCall>[1]) =>
@@ -253,8 +295,6 @@ test("the cheap tier repairs out-of-scope edits before the parent sees them", as
 	]);
 	const id = await factory.delegate(LEAD, {
 		profile: "worker",
-		model: "faux/faux-1",
-		thinking: "off",
 		objective: "Edit a",
 		scope: ["src"],
 	});

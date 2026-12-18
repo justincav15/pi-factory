@@ -130,14 +130,14 @@ function status({ store, project, home, session }: Host) {
 	const projectOn = store.enabled(project);
 	if (!enabled) return `Memory off · project ${projectOn ? "on" : "off"}. No recall or capture.`;
 	const settings = loadSettings(home);
-	const { pending, recent } = store.queue.status(project);
+	const { pending, quarantined, recent } = store.queue.status(project);
 	const published = store.visible({ project }).length;
 	const review = store
 		.list(project)
 		.filter((doc) => doc.status === "candidate" || doc.status === "review")
 		.map(reference);
 	return [
-		`Memory on · project on · ${pending} pending episodes`,
+		`Memory on · project on · ${pending} pending episodes${quarantined ? ` · ${quarantined} quarantined after repeated invalid dreams` : ""}`,
 		`${published} published · ${review.length} for review${review.length ? ` · ${review.slice(0, 12).join(", ")}` : ""}`,
 		`Dream model ${settings.dreamModel ?? "not configured"} · ${settings.scheduled === false ? "manual" : `${settings.intervalHours} h`} · primary budget ${settings.primaryTokenBudget} tokens`,
 		recent

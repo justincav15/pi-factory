@@ -67,15 +67,15 @@ test("a domain lead can manage its own changes but only the root can own a branc
 	assert.ok(profile.capabilities.includes("delegate"));
 });
 
-test("a one-off model selection validates before launch and leaves profile defaults intact", async (t) => {
+test("only configured child profiles can be dispatched", async (t) => {
 	const { factory, profiles } = await fixture(t);
 	const scout = { profile: "scout", objective: "Inspect" };
-	await assert.rejects(async () => factory.delegate(LEAD, { ...scout, model: "unknown" }), /provider\/model/);
+	for (const override of [{ model: "other/vendor/model" }, { thinking: "max" }, { profile: LEAD }])
+		await assert.rejects(factory.delegate(LEAD, { ...scout, ...override }), /overrides|reserved/);
 	assert.equal(factory.state.runs.size, 0);
-	const { profile } = resolveProfile(profiles, { ...scout, model: "other/vendor/model", thinking: "high" });
-	assert.equal(profile.model, "other/vendor/model");
-	assert.equal(profile.thinking, "high");
-	assert.deepEqual(profiles.scout, defaultProfiles.scout);
+	profiles.scout.model = "other/vendor/model";
+	assert.equal(resolveProfile(profiles, scout).profile.model, "other/vendor/model");
+	assert.notEqual(profiles.scout.model, defaultProfiles.scout.model);
 });
 
 test("a snapshot reviewer can verify, a read-only reviewer cannot run commands", async () => {

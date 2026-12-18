@@ -8,7 +8,7 @@ import { memoryTools } from "./tools.ts";
 interface Child {
 	objective: string;
 	scope: string[];
-	add: (tools: ToolDefinition[], instructions: string) => void;
+	add: (tools: ToolDefinition[], instructions: () => string) => void;
 }
 
 // Event bus payloads are untyped. Check the shape Factory emits before using it.
@@ -48,12 +48,14 @@ export function connectFactory(events: EventBus, active: () => { host: Host; tur
 		const chat = active();
 		if (!chat || !isChild(data)) return;
 		const { project, store } = chat.host;
-		const keys = store.search({ project }, [...data.scope, data.objective].join(" "), "project");
+		// Keep both objective and paths represented in the twelve-term FTS query.
+		const terms = (value: string) => [...new Set(value.toLowerCase().match(/[\p{L}\p{N}_]+/gu))];
+		const objective = terms(data.objective);
+		const query = [...new Set([...objective.slice(0, 8), ...terms(data.scope.join(" ")), ...objective.slice(8)])];
+		const keys = store.search({ project }, query.join(" "), "project");
 		if (!keys.length) return;
 		const lookup = { host: chat.host, reader: { project, childIds: new Set(keys) }, used: chat.turn.used };
-		data.add(
-			memoryTools(() => (active()?.turn === chat.turn ? lookup : undefined)),
-			primaryText(chat.host, lookup.reader),
-		);
+		const current = () => (active()?.turn === chat.turn ? lookup : undefined);
+		data.add(memoryTools(current, true), () => (current() ? primaryText(chat.host, lookup.reader) : ""));
 	});
 }

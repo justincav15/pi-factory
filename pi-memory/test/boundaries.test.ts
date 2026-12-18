@@ -236,3 +236,32 @@ test("a plain Pi check must match its tool result and exclude compound or sensit
 	]);
 	assert.doesNotMatch(JSON.stringify(ep), /hidden|sensitive|fake/);
 });
+
+test("primary projections honor preferences and child allowlists without repeating legacy or speculative claims", (t) => {
+	const host = localHost(t);
+	const { project, store } = host;
+	for (let i = 0; i < 24; i++)
+		edit(store, project, "remember", `route-${i}`, `Deploy to route ${i} with ${"a".repeat(80)}`);
+	const sample = store.current(project, "route-0")!;
+	store.save({
+		...sample,
+		id: "legacy",
+		approved: false,
+		knowledge: { kind: "topic", facts: ["Only use last year's runner."] },
+	});
+	store.prioritize(project, ["legacy", ...store.essentials(project)]);
+	const lead = primaryText(host, { project });
+	assert.ok(lead.length <= 512 * 4 && lead.length > 192 * 4);
+	assert.doesNotMatch(lead, /last year's runner|legacy/);
+	assert.deepEqual(store.search({ project }, "runner"), ["legacy"]);
+	const child = primaryText(host, { project, childIds: new Set(store.essentials(project)) });
+	assert.ok(child.length <= 192 * 4);
+	assert.doesNotMatch(child, /last year's runner/);
+	assert.match(primaryText(host, { project, childIds: new Set(["route-1"]) }), /route 1 with/);
+	assert.doesNotMatch(primaryText(host, { project, childIds: new Set(["route-0"]) }), /route 1 with/);
+	assert.equal(primaryText(host, { project, childIds: new Set() }), "");
+	writeFileSync(join(host.home, "config.json"), JSON.stringify({ primaryTokenBudget: 1500 }));
+	assert.ok(primaryText(host, { project }).length > lead.length);
+	writeFileSync(join(host.home, "config.json"), JSON.stringify({ primaryTokenBudget: 128 }));
+	assert.ok(primaryText(host, { project, childIds: new Set(store.essentials(project)) }).length <= 128 * 4);
+});

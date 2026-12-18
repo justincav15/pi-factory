@@ -30,7 +30,7 @@ if (args[commandIndex] === "memory") {
 // The pinned npm package. Resolve it only when launching Pi so memory commands work without it.
 const cli = [join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle/cli.js")];
 const commands = ["auth", "install", "remove", "update", "list", "config"];
-if (!commands.includes(args[0])) {
+if (!commands.includes(args[commandIndex])) {
 	const { lead } = loadConfig(dir).profiles;
 	cli.push("-e", join(import.meta.dirname, "index.ts"));
 	// The package is optional. Loading the Factory extension directly never loads siblings.

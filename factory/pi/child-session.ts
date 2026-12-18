@@ -33,24 +33,29 @@ export function childRunner(
 	let shared: Promise<ModelRuntime> | undefined;
 	return async (factory, run, control) => {
 		control.signal.throwIfAborted();
+		// A failed start must not fail every later child in this session.
 		shared ??= ModelRuntime.create({
 			authPath: join(agentDir, "auth.json"),
 			modelsPath: join(agentDir, "models.json"),
 			allowModelNetwork: false,
+		}).catch((error) => {
+			shared = undefined;
+			throw error;
 		});
 		const runtime = await shared;
 		const model = resolveModel(runtime, registry, run.profile.model);
 		const submission = resultTool();
 		const customTools = [...buildTools(() => factory, run.id, run.profile), submission.tool];
-		const instructions = [childInstructions(run, factory.profiles)];
+		const instructions = childInstructions(run, factory.profiles);
+		const extra: (string | (() => string))[] = [];
 		// Allow explicit, bounded contributions without initializing the parent's extensions in a child.
 		if (trusted)
 			events?.emit("factory:child", {
 				objective: run.assignment.objective,
 				scope: run.assignment.scope ?? [],
-				add(tools: ToolDefinition[], text: string) {
+				add(tools: ToolDefinition[], text: string | (() => string)) {
 					customTools.push(...tools);
-					if (text) instructions.push(text);
+					if (text) extra.push(text);
 				},
 			});
 		const sessionManager = SessionManager.create(run.cwd, join(factory.state.directory, "traces", run.id));
@@ -65,7 +70,7 @@ export function childRunner(
 			sessionManager,
 			tools: customTools.map((tool) => tool.name),
 			customTools,
-			resourceLoader: await resources(run, agentDir, settingsManager, trusted, instructions.join("\n\n")),
+			resourceLoader: await resources(run, agentDir, settingsManager, trusted, instructions, extra),
 			settingsManager,
 		});
 		const abort = () => {
@@ -130,8 +135,16 @@ async function promptUntilSettled(
 			prompt = `Child questions or uncollected results. Answer waiting children with message or forward with ask, then resolve results and call submit_result.\n${digest(children)}`;
 			continue;
 		}
+		const problem = submitted && (await outOfScope(run, submitted));
+		// A parent can steer while this child waits on its own children or the scope check. An idle session would
+		// keep that text queued forever, so deliver it before accepting a result. Nothing awaits after this drain.
+		const { steering, followUp } = session.clearQueue();
+		const queued = [...steering, ...followUp];
+		if (queued.length) {
+			prompt = `Your parent sent:\n${queued.join("\n")}\nApply this, then call submit_result again.`;
+			continue;
+		}
 		if (submitted) {
-			const problem = await outOfScope(run, submitted);
 			// After the last repair, capturing the candidate rejects remaining out-of-scope changes.
 			if (!problem || attempts >= repairs) return submitted;
 			prompt = problem;
@@ -151,7 +164,7 @@ async function outOfScope(run: Run, result: AgentResult) {
 	const paths = await git.diffPaths(run.cwd, run.base, await git.workingTree(run.cwd));
 	const outside = outsideScope(run.assignment.scope, paths);
 	if (outside.length)
-		return `Changes outside your scope: ${outside.join(", ")}. Revert them, or ask your parent to widen the scope, then call submit_result again.`;
+		return `Changes outside your scope: ${outside.join(", ")}. Revert them or ask your parent for a new assignment with the necessary scope, then call submit_result again.`;
 }
 
 // Only the root appends usage. Counting a domain lead's descendants again would double-charge them.
@@ -176,6 +189,7 @@ async function resources(
 	settingsManager: SettingsManager,
 	trusted: boolean,
 	instructions: string,
+	extra: (string | (() => string))[],
 ) {
 	const file = join(run.cwd, "AGENTS.md");
 	const agentsFiles = trusted && existsSync(file) ? [{ path: file, content: readFileSync(file, "utf8") }] : [];
@@ -189,6 +203,20 @@ async function resources(
 		noThemes: true,
 		extensionFactories: [
 			(api) => {
+				// Project contributed context only on outgoing requests, never into the saved trace.
+				if (extra.length)
+					api.on("context_with_system", (event) => {
+						const primary = extra
+							.map((item) => (typeof item === "function" ? item() : item))
+							.filter(Boolean)
+							.join("\n\n");
+						if (!primary) return;
+						const [head, ...rest] = event.messages;
+						if (head?.role === "system")
+							return {
+								messages: [{ ...head, sections: { ...head.sections, factory_context: primary } }, ...rest],
+							};
+					});
 				// Children are short and bounded. A wide window avoids re-reading files a worker is still editing.
 				api.on("context", (event) => ({ messages: projectMessages(event.messages, 8) }));
 			},

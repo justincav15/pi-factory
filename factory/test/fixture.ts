@@ -5,14 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { SessionManager, type UsageRecord } from "@earendil-works/pi-coding-agent";
-import { defaultProfiles, type FactoryConfig } from "../core/config.ts";
+import { defaultProfiles, defaultVerifyTimeoutMinutes, type FactoryConfig } from "../core/config.ts";
 import { agentResult, FACTORY_ENTRY } from "../core/contracts.ts";
 import { type CommandResult, Factory, type FactoryHost } from "../core/factory.ts";
 import { SessionState } from "../core/state.ts";
 import { journal } from "../pi/journal.ts";
 import { git } from "../workspace/git.ts";
 
-export async function fixture(t: TestContext, shared: string[] = []) {
+export async function fixture(
+	t: TestContext,
+	shared: string[] = [],
+	options: Pick<FactoryConfig, "maxConcurrentChildren" | "requiredChecks"> = {},
+) {
 	const dir = mkdtempSync(join(tmpdir(), "factory-test-"));
 	const cwd = join(dir, "repo");
 	mkdirSync(cwd);
@@ -37,7 +41,12 @@ export async function fixture(t: TestContext, shared: string[] = []) {
 		},
 		verify: runCommand,
 	};
-	const config: FactoryConfig = { profiles: structuredClone(defaultProfiles), shared };
+	const config: FactoryConfig = {
+		profiles: structuredClone(defaultProfiles),
+		shared,
+		verifyTimeoutMinutes: defaultVerifyTimeoutMinutes,
+		...options,
+	};
 	const { profiles } = config;
 	const replay = () =>
 		new Factory(

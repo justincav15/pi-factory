@@ -1,7 +1,7 @@
 // Exercise the actual extension loader, Pi prompt lifecycle and Factory launcher offline.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -30,6 +30,11 @@ function fixture(t: TestContext) {
 		cpSync(join(source, "pi-memory", name), join(bundle, name), { recursive: true });
 	const provider = join(import.meta.dirname, "provider.ts");
 	function invoke(mode: "standalone" | "factory", scenario: string, ...args: string[]) {
+		if (scenario === "child")
+			writeFileSync(
+				join(agentDir, "factory.json"),
+				JSON.stringify({ profiles: { scout: { model: "faux/faux-1", thinking: "off" } } }),
+			);
 		const prefix = mode === "standalone" ? [process.execPath, piCli, "-e", bundle] : [join(source, "bin/pi-factory")];
 		const result = spawnSync(
 			prefix[0],
@@ -141,10 +146,15 @@ test("a chat opts out before turn one, stays off on resume and can turn back on 
 });
 
 test("a Factory child receives matching project memory without personal or irrelevant facts", (t) => {
-	const { invoke, store, project, seed } = fixture(t);
+	const { invoke, store, project, seed, agentDir } = fixture(t);
 	seed();
 	edit(store, project, "remember", "unrelated", "yellow-flower");
 	assert.match(invoke("factory", "child", "-p", "delegate lookup"), /scoped lookup/);
+	const traces = readdirSync(agentDir, { recursive: true, encoding: "utf8" }).filter(
+		(name) => name.includes("/traces/") && name.endsWith(".jsonl"),
+	);
+	assert.equal(traces.length, 1);
+	assert.doesNotMatch(readFileSync(join(agentDir, traces[0]), "utf8"), /lilac-moon|alpine-snow|yellow-flower/);
 	assert.equal(store.queue.pending(project, 10).length, 1);
 });
 
