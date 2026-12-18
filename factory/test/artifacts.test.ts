@@ -9,19 +9,23 @@ import { buildTools } from "../pi/tools.ts";
 import { fixture } from "./fixture.ts";
 
 test("read-only plan reviews keep the original input and become stale when it changes", async (t) => {
-	const { factory, cwd } = fixture(t);
+	const { factory, cwd } = await fixture(t);
 	const initialPlan = jobs.publish(factory, LEAD, {
 		kind: "plan",
 		title: "Sequence",
 		content: "Plan A",
 		summary: "first",
 	});
-	const review = factory.delegate(LEAD, { profile: "reviewer", objective: "Assess the plan", inputs: [initialPlan] });
+	const review = await factory.delegate(LEAD, {
+		profile: "reviewer",
+		objective: "Assess the plan",
+		inputs: [initialPlan],
+	});
 	const reviewRun = factory.state.run(review);
 	assert.equal(reviewRun.cwd, cwd);
 	assert.equal(reviewRun.base, undefined);
 	const names = buildTools(() => factory, reviewRun.id, reviewRun.profile).map((t) => t.name);
-	for (const name of ["bash", "write", "edit", "delegate", "job"]) assert.ok(!names.includes(name));
+	for (const name of ["bash", "write", "edit", "delegate", "message"]) assert.ok(!names.includes(name));
 	await factory.collect(LEAD);
 	const revisedPlan = jobs.publish(factory, LEAD, {
 		kind: "plan",
@@ -44,8 +48,8 @@ test("read-only plan reviews keep the original input and become stale when it ch
 			}),
 		/latest/,
 	);
-	assert.throws(
-		() => factory.delegate(LEAD, { profile: "reviewer", objective: "Edit", workspace: "edit" }),
+	await assert.rejects(
+		async () => await factory.delegate(LEAD, { profile: "reviewer", objective: "Edit", workspace: "edit" }),
 		/cannot edit/,
 	);
 	assert.throws(() => inspect(factory.state, review, revisedPlan), /not assigned/);
@@ -54,9 +58,9 @@ test("read-only plan reviews keep the original input and become stale when it ch
 });
 
 test("review tests see the candidate revision and cannot change the candidate", async (t) => {
-	const { factory, host } = fixture(t);
-	const job = jobs.create(factory, { objective: "Test in snapshot" });
-	const worker = factory.delegate(LEAD, { profile: "worker", objective: "code.txt" });
+	const { factory, host } = await fixture(t);
+	const job = await jobs.create(factory, { objective: "Test in snapshot" });
+	const worker = await factory.delegate(LEAD, { profile: "worker", objective: "code.txt" });
 	await factory.collect(LEAD);
 	const run = factory.state.run(worker);
 	const patch = run.result?.artifacts.find((key) => factory.state.artifact(key).kind === "patch");
@@ -66,7 +70,7 @@ test("review tests see the candidate revision and cannot change the candidate", 
 		writeFileSync(join(reviewer.cwd, "code.txt"), "reviewer");
 		return agentResult(check.passed ? "completed" : "failed", "Reviewed.");
 	};
-	const review = factory.delegate(LEAD, {
+	const review = await factory.delegate(LEAD, {
 		profile: "reviewer",
 		objective: "Test",
 		workspace: "snapshot",
@@ -76,21 +80,21 @@ test("review tests see the candidate revision and cannot change the candidate", 
 	assert.ok(factory.state.run(review).check?.passed);
 	assert.equal(factory.state.run(review).candidate, undefined);
 	assert.ok(!existsSync(join(job.cwd, "code.txt")));
-	jobs.accept(factory, LEAD, worker);
+	await jobs.accept(factory, LEAD, worker);
 	assert.equal(readFileSync(join(job.cwd, "code.txt"), "utf8"), `${worker}  \n`);
 });
 
 test("a lead can pin its combined changes for review before finishing", async (t) => {
-	const { factory, host } = fixture(t);
-	const job = jobs.create(factory, { objective: "Review direct work" });
+	const { factory, host } = await fixture(t);
+	const job = await jobs.create(factory, { objective: "Review direct work" });
 	const file = join(job.cwd, "example.txt");
 	writeFileSync(file, "version 1\n");
-	const first = jobs.snapshot(factory, LEAD);
+	const first = await jobs.snapshot(factory, LEAD);
 	writeFileSync(file, "version 2\n");
-	const second = jobs.snapshot(factory, LEAD, { title: "Revision", previous: first.ref });
+	const second = await jobs.snapshot(factory, LEAD, { title: "Revision", previous: first.ref });
 	assert.notEqual(first.tree, second.tree);
 	host.execute = async (_factory, run) => agentResult("completed", readFileSync(join(run.cwd, "example.txt"), "utf8"));
-	factory.delegate(LEAD, {
+	await factory.delegate(LEAD, {
 		profile: "reviewer",
 		objective: "Inspect first version",
 		workspace: "snapshot",
@@ -103,17 +107,17 @@ test("a lead can pin its combined changes for review before finishing", async (t
 });
 
 test("a domain lead can pass on only the artifacts it can inspect", async (t) => {
-	const { factory } = fixture(t);
+	const { factory } = await fixture(t);
 	const plan = jobs.publish(factory, LEAD, {
 		kind: "plan",
 		title: "Private plan",
 		summary: "Draft",
 		content: "Draft",
 	});
-	const domain = factory.delegate(LEAD, { profile: "domainLead", workspace: "read", objective: "Research" });
+	const domain = await factory.delegate(LEAD, { profile: "domainLead", workspace: "read", objective: "Research" });
 	const assignment = { profile: "scout", objective: "Read plan", inputs: [plan] };
 	assert.throws(() => inspect(factory.state, domain, plan), /not assigned/);
-	assert.throws(() => factory.delegate(domain, assignment), /not assigned/);
+	await assert.rejects(async () => factory.delegate(domain, assignment), /not assigned/);
 	assert.throws(
 		() =>
 			jobs.publish(factory, domain, {
@@ -125,19 +129,19 @@ test("a domain lead can pass on only the artifacts it can inspect", async (t) =>
 			}),
 		/not assigned/,
 	);
-	const authorized = factory.delegate(LEAD, { ...assignment, profile: "domainLead", workspace: "read" });
-	const scout = factory.delegate(authorized, assignment);
+	const authorized = await factory.delegate(LEAD, { ...assignment, profile: "domainLead", workspace: "read" });
+	const scout = await factory.delegate(authorized, assignment);
 	assert.equal(factory.state.artifactFor(scout, plan).title, "Private plan");
 	await factory.collect(LEAD);
 });
 
-test("snapshot review rejects patch text without a recorded Git tree", (t) => {
-	const { factory } = fixture(t);
-	jobs.create(factory, { objective: "Reproduce a change" });
+test("snapshot review rejects patch text without a recorded Git tree", async (t) => {
+	const { factory } = await fixture(t);
+	await jobs.create(factory, { objective: "Reproduce a change" });
 	const text = jobs.publish(factory, LEAD, { kind: "patch", title: "Proposal", content: "diff", summary: "Draft" });
-	assert.throws(
-		() =>
-			factory.delegate(LEAD, {
+	await assert.rejects(
+		async () =>
+			await factory.delegate(LEAD, {
 				profile: "reviewer",
 				workspace: "snapshot",
 				objective: "Run tests",

@@ -1,25 +1,37 @@
 // Reports go to the operator. Never send these views back through the model's message history.
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
+import {
+	calculateContextTokens,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type SessionEntry,
+} from "@earendil-works/pi-coding-agent";
 import { LEAD } from "../core/contracts.ts";
-import { buildReport, type FactoryReport } from "../core/report.ts";
+import { buildReport, type FactoryReport, type LeadMeasure } from "../core/report.ts";
 import type { SessionState } from "../core/state.ts";
 import { brief } from "../core/views.ts";
+import { factoryChange } from "./journal.ts";
 
 export const REPORT_ENTRY = "factory.report.v1";
 const pageSize = 16;
 
-export function showFinishedJob(pi: ExtensionAPI, ctx: ExtensionContext, state: SessionState, id: string) {
-	const report = buildReport(state, ctx.sessionManager.getBranch(), id);
+export async function showFinishedJob(pi: ExtensionAPI, ctx: ExtensionContext, state: SessionState, id: string) {
+	const report = await reportFor(state, ctx.sessionManager.getBranch(), id);
 	if (ctx.mode === "tui") ctx.ui.notify(formatReport(report), "info");
 	else if (ctx.mode === "print") process.stderr.write(`\n${formatReport(report)}\n`);
 	else pi.appendEntry(REPORT_ENTRY, report);
 }
 
-export function reportCommand(state: SessionState, ctx: ExtensionContext, args: string) {
+export async function reportCommand(state: SessionState, ctx: ExtensionContext, args: string) {
 	const [target, page = "1", extra] = args.split(/\s+/);
 	if (extra || !/^[1-9]\d*$/.test(page)) throw new Error("Usage: /report [job-id|session] [page]");
 	const jobId = target === "session" ? undefined : target || state.activeJobId;
-	return formatReport(buildReport(state, ctx.sessionManager.getBranch(), jobId), Number(page));
+	return formatReport(await reportFor(state, ctx.sessionManager.getBranch(), jobId), Number(page));
+}
+
+/** Measure the lead from the selected Pi branch, then build the report. */
+export function reportFor(state: SessionState, entries: SessionEntry[], jobId?: string, now = Date.now()) {
+	return buildReport(state, measureLead(entries, jobId, now), jobId, now);
 }
 
 export function formatReport(report: FactoryReport, page = 1): string {
@@ -31,8 +43,10 @@ export function formatReport(report: FactoryReport, page = 1): string {
 	const lines = [
 		job ? `${job.id} · ${brief(job.objective.replace(/\s+/g, " "), 90)}` : "Factory session · selected Pi branch",
 		`Elapsed ${duration(report.elapsedMs)} · ${tokens(report.tokens)} tokens · reported cost ${money(report.cost)}`,
-		`Peak lead context ${lead.peakContextTokens ? tokens(lead.peakContextTokens) : "n/a"}${timing}`,
+		`Peak lead context ${lead.peakContextTokens ? tokens(lead.peakContextTokens) : "n/a"}${timing} · ${lead.turns} lead turns`,
 	];
+	if (report.questions.children || report.questions.user)
+		lines.push(`Questions ${report.questions.children} from children · ${report.questions.user} to the user`);
 	if (verification)
 		lines.push(`Verification ${verification.status}${verification.evidence ? ` · ${verification.evidence}` : ""}`);
 	if (job) lines.push(`${job.branch} · ${job.commit?.slice(0, 12) ?? "open"}`);
@@ -68,8 +82,9 @@ function agentRows(agents: FactoryReport["agents"], start: number) {
 			if (index >= start && index < start + pageSize) {
 				const label = `${prefix}${last ? "└─" : "├─"} ${agent.profile}`;
 				const status = agent.patch ?? agent.status;
+				const asked = agent.questions ? ` · ${agent.questions} asked` : "";
 				lines.push(
-					`${label} · ${agent.model} · ${duration(agent.elapsedMs)} · ${tokens(agent.tokens)} tokens · ${money(agent.cost)} · ${status} · ${agent.id}`,
+					`${label} · ${agent.model} · ${duration(agent.elapsedMs)} · ${tokens(agent.tokens)} tokens · ${money(agent.cost)} · ${status}${asked} · ${agent.id}`,
 				);
 			}
 			index++;
@@ -94,4 +109,93 @@ function tokens(count: number) {
 
 function money(cost: number) {
 	return cost > 0 && cost < 0.0001 ? "<$0.0001" : `$${cost.toFixed(4)}`;
+}
+
+function requestsJobSelection(message: AssistantMessage) {
+	return message.content.some(
+		(part) =>
+			part.type === "toolCall" &&
+			part.name === "job" &&
+			(part.arguments.action === "create" ||
+				part.arguments.action === "select" ||
+				part.arguments.action === "reopen"),
+	);
+}
+
+// A selection changes inside a tool call, after Pi has recorded the assistant request that made it.
+// Hold that request until the next message so creating or selecting a job charges the destination.
+export function measureLead(entries: SessionEntry[], jobId: string | undefined, now: number): LeadMeasure {
+	let selected: string | undefined;
+	let started: number | undefined;
+	let finished: number | undefined;
+	let pending: AssistantMessage | undefined;
+	const models = new Set<string>();
+	let tokens = 0;
+	let cost = 0;
+	let peakContextTokens = 0;
+	let inferenceMs = 0;
+	let hasTiming = false;
+	let turns = 0;
+	let userQuestions = 0;
+
+	function account(usage: Usage) {
+		tokens += calculateContextTokens(usage);
+		cost += usage.cost.total;
+	}
+
+	function flush() {
+		if (!pending) return;
+		if (!jobId || selected === jobId) {
+			account(pending.usage);
+			turns++;
+			userQuestions += pending.content.filter((part) => part.type === "toolCall" && part.name === "ask").length;
+			models.add(`${pending.provider}/${pending.responseModel ?? pending.model}`);
+			peakContextTokens = Math.max(peakContextTokens, calculateContextTokens(pending.usage));
+			if (pending.durationMs !== undefined) {
+				hasTiming = true;
+				inferenceMs += pending.durationMs;
+			}
+		}
+		pending = undefined;
+	}
+
+	for (const entry of entries) {
+		const change = factoryChange(entry);
+		if (change?.kind === "select") {
+			if (!change.value) flush();
+			selected = change.value;
+		}
+		if (change?.kind === "job" && change.value.id === jobId) {
+			started ??= Date.parse(entry.timestamp);
+			finished = change.value.commit ? Date.parse(entry.timestamp) : undefined;
+		}
+		if (entry.type === "message") {
+			flush();
+			// Keep the final reply that explains a commit. A later conversation is separate.
+			if (entry.message.role === "user" && finished !== undefined && selected === jobId) selected = undefined;
+			if (entry.message.role === "assistant") {
+				pending = entry.message;
+				if (!requestsJobSelection(pending)) flush();
+			}
+		}
+		if (jobId && selected !== jobId) continue;
+		if (entry.type === "usage" && entry.kind !== "subagent") account(entry.usage);
+		if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) account(entry.usage);
+		if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage)
+			account(entry.message.usage);
+	}
+	flush();
+	if (!jobId && entries.length) started = Date.parse(entries[0].timestamp);
+	return {
+		elapsedMs: started === undefined ? null : Math.max(0, (finished ?? now) - started),
+		lead: {
+			models: [...models],
+			tokens,
+			cost,
+			peakContextTokens: peakContextTokens || null,
+			inferenceMs: hasTiming ? inferenceMs : null,
+			turns,
+			userQuestions,
+		},
+	};
 }

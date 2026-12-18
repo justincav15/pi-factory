@@ -11,11 +11,15 @@ export function normalizeScope(scope: string[] | undefined): string[] | undefine
 	});
 }
 
-export function checkScope(scope: string[] | undefined, paths: string[]) {
-	if (!scope) return;
-	const outside = paths.filter(
+export function outsideScope(scope: string[] | undefined, paths: string[]) {
+	if (!scope) return [];
+	return paths.filter(
 		(path) => !scope.some((prefix) => prefix === "." || path === prefix || path.startsWith(`${prefix}/`)),
 	);
+}
+
+export function checkScope(scope: string[] | undefined, paths: string[]) {
+	const outside = outsideScope(scope, paths);
 	if (outside.length) throw new Error(`Out of scope: ${outside.join(", ")}`);
 }
 

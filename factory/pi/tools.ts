@@ -1,10 +1,10 @@
-// The six model-facing tools. Translate tool arguments here and keep workflow decisions in core/.
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+// The model-facing tools. Translate tool arguments here and keep workflow decisions in core/.
+import { defineTool, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { assignmentSchema } from "../core/contracts.ts";
+import type { AgentProfile } from "../core/config.ts";
+import { assignmentSchema, LEAD, type QuestionRequest, questionSchema } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import { allowedJobActions } from "../core/permissions.ts";
-import type { AgentProfile } from "../core/profiles.ts";
 import { digest, inspect } from "../core/views.ts";
 import { toolOutput } from "./context.ts";
 import { jobTool } from "./job-tool.ts";
@@ -16,7 +16,7 @@ const optionalString = Type.Optional(Type.String());
 /** Resolve the current factory at call time because Pi can switch sessions without re-registering tools. */
 export function buildTools(getFactory: GetFactory, actor: string, profile: AgentProfile): ToolDefinition[] {
 	const tools = workspaceTools(getFactory, actor, profile);
-	tools.push(inspectTool(getFactory, actor));
+	tools.push(inspectTool(getFactory, actor), askTool(getFactory, actor));
 	if (profile.capabilities.includes("delegate")) tools.push(...delegationTools(getFactory, actor));
 	const actions = allowedJobActions(actor, profile);
 	if (actions.length) tools.push(jobTool(getFactory, actor, actions));
@@ -63,22 +63,22 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 			parameters: Type.Object({ assignments: Type.Array(assignmentSchema, { minItems: 1 }) }),
 			executionMode: "sequential",
 			async execute(_id, params) {
-				return toolOutput(
-					params.assignments.map((assignment) => {
-						try {
-							return { id: getFactory().delegate(actor, assignment), profile: assignment.profile };
-						} catch (error) {
-							return { profile: assignment.profile, error: String(error) };
-						}
-					}),
-				);
+				const started = [];
+				for (const assignment of params.assignments) {
+					try {
+						started.push({ id: await getFactory().delegate(actor, assignment), profile: assignment.profile });
+					} catch (error) {
+						started.push({ profile: assignment.profile, error: String(error) });
+					}
+				}
+				return toolOutput(started);
 			},
 		}),
 		defineTool({
 			name: "await_results",
 			label: "Await results",
 			description:
-				"Collect child summaries and evidence references. Defaults to all uncollected direct children. Set any to wake on the first result.",
+				"Collect child summaries and evidence references. Defaults to all uncollected direct children. Set any to wake on the first result. Returns early with status waiting when a child asks a question.",
 			parameters: Type.Object({ ids: Type.Optional(Type.Array(Type.String())), any: Type.Optional(Type.Boolean()) }),
 			executionMode: "sequential",
 			async execute(_id, params, signal) {
@@ -86,14 +86,14 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 			},
 		}),
 		defineTool({
-			name: "steer",
-			label: "Steer",
-			description: "Send a correction to a running descendant.",
-			parameters: Type.Object({ id: Type.String(), message: Type.String() }),
+			name: "message",
+			label: "Message",
+			description: "Answer a waiting direct child's question, or send a correction to any running descendant.",
+			parameters: Type.Object({ id: Type.String(), text: Type.String({ pattern: "\\S" }) }),
 			executionMode: "sequential",
 			async execute(_id, params) {
-				await getFactory().steer(actor, params.id, params.message);
-				return toolOutput("Steering queued.");
+				const outcome = await getFactory().message(actor, params.id, params.text);
+				return toolOutput(outcome === "answered" ? "Answered. The child continues." : "Steering queued.");
 			},
 		}),
 		defineTool({
@@ -108,4 +108,33 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 			},
 		}),
 	];
+}
+
+function askTool(getFactory: GetFactory, actor: string) {
+	return defineTool({
+		name: "ask",
+		label: "Ask",
+		description:
+			actor === LEAD
+				? "Ask the user for a decision that changes the original requirements. Waits for the answer."
+				: "Ask your parent for a decision outside your contract. Waits for the answer and keeps your work.",
+		parameters: questionSchema,
+		executionMode: "sequential",
+		async execute(_id, params, signal, _update, ctx) {
+			const answer = actor === LEAD ? await askUser(ctx, params) : await getFactory().ask(actor, params, signal);
+			return toolOutput(answer);
+		},
+	});
+}
+
+const noAnswer = "No answer from the user. Decide within the original requirements and report the assumption.";
+const other = "Other (type an answer)";
+
+/** The user is the root's parent. Without a dialog-capable interface, the root decides alone. */
+export async function askUser(ctx: ExtensionContext, { question, options, recommendation }: QuestionRequest) {
+	if (!ctx.hasUI) return noAnswer;
+	const title = recommendation ? `${question}\nRecommended: ${recommendation}` : question;
+	let answer = options?.length ? await ctx.ui.select(title, [...options, other]) : undefined;
+	if (!options?.length || answer === other) answer = await ctx.ui.input(title, recommendation);
+	return answer?.trim() ? answer : noAnswer;
 }

@@ -1,47 +1,50 @@
 // Shared test setup. Git and Pi history are real, while the default executor writes a predictable file.
-import { spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { type ExecResult, SessionManager, type UsageRecord } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type UsageRecord } from "@earendil-works/pi-coding-agent";
+import { defaultProfiles, type FactoryConfig } from "../core/config.ts";
 import { agentResult, FACTORY_ENTRY } from "../core/contracts.ts";
-import { Factory, type FactoryHost } from "../core/factory.ts";
-import { defaultProfiles } from "../core/profiles.ts";
+import { type CommandResult, Factory, type FactoryHost } from "../core/factory.ts";
 import { SessionState } from "../core/state.ts";
+import { journal } from "../pi/journal.ts";
 import { git } from "../workspace/git.ts";
 
-export function fixture(t: TestContext) {
+export async function fixture(t: TestContext, shared: string[] = []) {
 	const dir = mkdtempSync(join(tmpdir(), "factory-test-"));
 	const cwd = join(dir, "repo");
 	mkdirSync(cwd);
-	git(cwd, ["init", "-q"]);
-	git(cwd, ["config", "user.name", "Factory Test"]);
-	git(cwd, ["config", "user.email", "test@example.org"]);
+	await git(cwd, ["init", "-q"]);
+	await git(cwd, ["config", "user.name", "Factory Test"]);
+	await git(cwd, ["config", "user.email", "test@example.org"]);
 	writeFileSync(join(cwd, "example.txt"), "original\n");
-	git(cwd, ["add", "example.txt"]);
-	git(cwd, ["commit", "-qm", "initial"]);
+	await git(cwd, ["add", "example.txt"]);
+	await git(cwd, ["commit", "-qm", "initial"]);
 	const session = SessionManager.inMemory(cwd);
 	const records: UsageRecord[] = [];
+	// Stands in for the Pi session's usage receipts, which replay reads after a crash.
+	const recordUsage = (record: UsageRecord) => {
+		records.push(record);
+		session.appendUsage(record.kind, record.provider, record.model, record.usage, record.note);
+	};
 	const host: FactoryHost = {
 		async execute(_factory, run) {
 			if (run.assignment.workspace === "edit")
 				writeFileSync(join(run.cwd, run.assignment.objective), `${run.id}  \n`);
 			return agentResult("completed", "Done.");
 		},
-		verify: (cwd, command, signal) => run("bash", ["-o", "pipefail", "-c", command], cwd, signal),
-		usage: (record) => {
-			records.push(record);
-			session.appendUsage(record.kind, record.provider, record.model, record.usage, record.note);
-		},
+		verify: runCommand,
 	};
-	const profiles = structuredClone(defaultProfiles);
+	const config: FactoryConfig = { profiles: structuredClone(defaultProfiles), shared };
+	const { profiles } = config;
 	const replay = () =>
 		new Factory(
-			new SessionState(join(dir, "store"), session.getBranch(), (change) =>
+			new SessionState(join(dir, "store"), journal(session.getBranch()), (change) =>
 				session.appendCustomEntry(FACTORY_ENTRY, change),
 			),
-			profiles,
+			config,
 			cwd,
 			host,
 		);
@@ -53,27 +56,20 @@ export function fixture(t: TestContext) {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
-	return { dir, cwd, factory, host, profiles, session, replay, records };
+	return { dir, cwd, factory, host, profiles, session, replay, records, recordUsage };
 }
 
-// Mirror Pi's exec result for verification commands without depending on its internals.
-function run(command: string, args: string[], cwd: string, signal?: AbortSignal): Promise<ExecResult> {
-	return new Promise((resolve, reject) => {
-		const child = spawn(command, args, { cwd, signal, stdio: ["ignore", "pipe", "pipe"] });
-		let stdout = "";
-		let stderr = "";
-		child.stdout.on("data", (chunk) => {
-			stdout += chunk;
-		});
-		child.stderr.on("data", (chunk) => {
-			stderr += chunk;
-		});
-		child.on("error", (error) => {
-			if (error.name !== "AbortError") reject(error);
-		});
-		child.on("close", (code, killSignal) => {
-			const killed = Boolean(signal?.aborted || killSignal);
-			resolve({ stdout, stderr, code: code ?? 143, killed, truncated: false });
-		});
+// Runs a check the way the Pi host does: bash with pipefail in the worktree.
+function runCommand(cwd: string, command: string, signal?: AbortSignal): Promise<CommandResult> {
+	return new Promise((resolve) => {
+		execFile(
+			"bash",
+			["-o", "pipefail", "-c", command],
+			{ cwd, signal, encoding: "utf8" },
+			(error, stdout, stderr) => {
+				const code = typeof error?.code === "number" ? error.code : error ? 1 : 0;
+				resolve({ code, stdout, stderr, killed: Boolean(error?.killed || signal?.aborted), truncated: false });
+			},
+		);
 	});
 }

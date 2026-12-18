@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadProfiles, THINKING_LEVELS } from "./core/profiles.ts";
+import { loadConfig, THINKING_LEVELS } from "./core/config.ts";
 
 const args = process.argv.slice(2);
 function option(name) {
@@ -31,7 +31,7 @@ if (args[commandIndex] === "memory") {
 const cli = [join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle/cli.js")];
 const commands = ["auth", "install", "remove", "update", "list", "config"];
 if (!commands.includes(args[0])) {
-	const { lead } = loadProfiles(dir);
+	const { lead } = loadConfig(dir).profiles;
 	cli.push("-e", join(import.meta.dirname, "index.ts"));
 	// The package is optional. Loading the Factory extension directly never loads siblings.
 	if (existsSync(join(memory, "index.ts"))) cli.push("-e", join(memory, "index.ts"));

@@ -7,10 +7,10 @@ import { type Candidate, type Job, LEAD, newId, type Run } from "./contracts.ts"
 import type { Factory } from "./factory.ts";
 import type { ArtifactDraft } from "./state.ts";
 
-export function initialize(factory: Factory, confirmed = false) {
+/** The Pi adapter confirms with the user before calling this. */
+export async function initialize(factory: Factory) {
 	factory.requireJobAction(LEAD, "init");
-	if (!confirmed) throw new Error("Only use confirmed=true after the user explicitly authorizes initialization.");
-	return git.initialize(factory.repositoryRoot);
+	return git.initialize(await factory.repositoryRoot());
 }
 
 interface NewJob {
@@ -19,11 +19,12 @@ interface NewJob {
 	from?: string;
 }
 
-export function create(factory: Factory, { objective, requirements = objective, from }: NewJob): Job {
+export async function create(factory: Factory, { objective, requirements = objective, from }: NewJob): Promise<Job> {
 	factory.requireJobAction(LEAD, "create");
 	if (!objective.trim()) throw new Error("Specify the job objective.");
-	const { state, repositoryRoot } = factory;
-	const base = startingCommit(factory, from);
+	const { state } = factory;
+	const repositoryRoot = await factory.repositoryRoot();
+	const base = await startingCommit(factory, from);
 	const id = newId("job");
 	const slug = objective
 		.toLowerCase()
@@ -31,7 +32,13 @@ export function create(factory: Factory, { objective, requirements = objective, 
 		.slice(0, 40)
 		.replace(/-$/, "");
 	const branch = `factory/${slug || "task"}-${id.slice(4)}`;
-	const cwd = git.createWorktree(repositoryRoot, join(state.directory, "worktrees", id), base, branch);
+	const cwd = await git.createWorktree(
+		repositoryRoot,
+		join(state.directory, "worktrees", id),
+		base,
+		await factory.shared(),
+		branch,
+	);
 	const original = state.publish({
 		owner: LEAD,
 		job: id,
@@ -46,26 +53,26 @@ export function create(factory: Factory, { objective, requirements = objective, 
 	return job;
 }
 
-function startingCommit(factory: Factory, from?: string): string {
-	if (!from) return git.head(factory.repositoryRoot);
+async function startingCommit(factory: Factory, from?: string): Promise<string> {
+	if (!from) return git.head(await factory.repositoryRoot());
 	const parent = factory.state.job(from);
 	if (parent.commit) return parent.commit;
-	git.assertWorkspace(parent.cwd, parent.branch);
+	await git.assertWorkspace(parent.cwd, parent.branch);
 	return git.snapshotCommit(parent.cwd);
 }
 
 /** Selection changes the lead's workspace only. Descendants keep their assigned job. */
 export function select(factory: Factory, actor: string, id?: string) {
-	factory.requireJobAction(actor, id === undefined ? "leave" : "select");
+	factory.requireJobAction(actor, "select");
 	factory.state.selectJob(id);
 	return id === undefined ? "No job selected." : factory.state.job(id);
 }
 
-export function reopen(factory: Factory, id: string): Job {
+export async function reopen(factory: Factory, id: string): Promise<Job> {
 	factory.requireJobAction(LEAD, "reopen");
 	const job = factory.state.job(id);
-	git.assertWorkspace(job.cwd, job.branch);
-	if (job.commit && git.head(job.cwd) !== job.commit)
+	await git.assertWorkspace(job.cwd, job.branch);
+	if (job.commit && (await git.head(job.cwd)) !== job.commit)
 		throw new Error("Finished branch moved. Inspect before continuing.");
 	const reopened = { ...job, commit: undefined, check: undefined };
 	factory.state.saveJob(reopened);
@@ -93,14 +100,15 @@ interface SnapshotOptions {
 }
 
 /** A lead can publish a reviewable combined diff at any point in implementation. */
-export function snapshot(factory: Factory, actor: string, options: SnapshotOptions = {}) {
+export async function snapshot(factory: Factory, actor: string, options: SnapshotOptions = {}) {
 	factory.requireJobAction(actor, "snapshot");
-	const cwd = factory.workspaceFor(actor, "write");
+	// Pin the selected job before Git yields. The lead can select another branch while we wait.
 	const job = factory.state.job(factory.jobIdFor(actor));
+	const cwd = await factory.workspaceFor(actor, "write");
 	const run = actor === LEAD ? undefined : factory.state.run(actor);
 	const base = run ? run.base : job.base;
 	if (!base) throw new Error("No editable worktree.");
-	const { tree, paths, content } = capturePatch(cwd, base, run?.assignment.scope);
+	const { tree, paths, content } = await capturePatch(cwd, base, run?.assignment.scope);
 	const ref = factory.state.publish({
 		owner: actor,
 		job: job.id,
@@ -116,11 +124,11 @@ export function snapshot(factory: Factory, actor: string, options: SnapshotOptio
 }
 
 /** Only an editable assignment with in-scope changes can offer a patch for acceptance. */
-export function captureCandidate(factory: Factory, run: Run): Candidate | undefined {
+export async function captureCandidate(factory: Factory, run: Run): Promise<Candidate | undefined> {
 	if (!run.base || run.assignment.workspace !== "edit") return;
 	assertIntegrationsSettled(factory, run.id, run.job);
-	git.assertWorkspace(run.cwd);
-	const { tree, paths, content } = capturePatch(run.cwd, run.base, run.assignment.scope);
+	await git.assertWorkspace(run.cwd);
+	const { tree, paths, content } = await capturePatch(run.cwd, run.base, run.assignment.scope);
 	if (!paths.length) return;
 	const ref = factory.state.publish({
 		owner: run.id,
@@ -154,46 +162,51 @@ export function reject(factory: Factory, actor: string, runId: string, reason: s
 	return { id: run.id, rejection: run.rejection ?? reason.trim() };
 }
 
-export function accept(factory: Factory, actor: string, runId: string) {
+export async function accept(factory: Factory, actor: string, runId: string) {
 	factory.requireJobAction(actor, "accept");
 	const { state } = factory;
 	const { run, candidate, result } = completedCandidate(factory, actor, runId);
 	if (run.rejection) throw new Error("Patch was rejected. Reassign the work with the required correction.");
 	if (run.integrated) return run.integrated;
 
-	const cwd = factory.workspaceFor(actor, "write");
+	const cwd = await factory.workspaceFor(actor, "write");
 	checkScope(run.assignment.scope, candidate.paths);
 	const patchKey = result.artifacts.find((key) => state.artifact(key).reference === candidate.patch);
 	if (!patchKey) throw new Error("Candidate patch metadata missing.");
 	const patch = state.readArtifact(patchKey);
 
 	// Persist intent before the only worktree mutation. A restart can then distinguish both possible outcomes.
-	const pending = run.pending ?? prepareIntegration(cwd, candidate, patch);
+	const pending = run.pending ?? (await prepareIntegration(cwd, candidate, patch));
 	if (!run.pending) state.updateRun(run.id, { pending });
-	applyIntegration(cwd, patch, pending);
+	await applyIntegration(cwd, patch, pending);
 	const accepted = state.updateRun(run.id, { pending: undefined, integrated: pending.after });
-	git.releaseWorktree(factory.repositoryRoot, accepted);
+	await git.releaseWorktree(await factory.repositoryRoot(), accepted);
 	return pending.after;
 }
 
 export async function verify(factory: Factory, actor: string, command: string, signal?: AbortSignal) {
-	factory.requireJobAction(actor, "verify");
 	if (!command.trim()) throw new Error("Specify a verification command.");
+	return factory.withVerification(actor, () => checkTree(factory, actor, command, signal));
+}
+
+async function checkTree(factory: Factory, actor: string, command: string, signal?: AbortSignal) {
 	const { state } = factory;
 	// Hold this identity across the await. A different job can be active when the check returns.
 	const job = factory.jobIdFor(actor);
-	const cwd = factory.workspaceFor(actor, "write");
-	// Invalidate the previous pass first. A cancelled command, failed spawn or crash must
-	// never let finish rely on the check that this attempt superseded.
+	// Invalidate the previous pass before the first await. A cancelled command, failed spawn or crash
+	// must never let finish rely on the check that this attempt superseded.
 	if (actor === LEAD) {
 		const current = state.job(job);
 		if (current.check) state.saveJob({ ...current, check: undefined });
 	} else if (state.run(actor).check) {
 		state.updateRun(actor, { check: undefined });
 	}
-	const before = git.workingTree(cwd);
-	const { code, stdout, stderr, killed, truncated } = await factory.verifyWorkspace(cwd, command, signal);
-	const after = git.workingTree(cwd);
+	const cwd = await factory.workspaceFor(actor, "write");
+	const before = await git.workingTree(cwd);
+	const { code, stdout, stderr, killed, truncated } = await factory.host.verify(cwd, command, signal);
+	const after = await git.workingTree(cwd);
+	// A closed branch or cancelled child can no longer publish evidence.
+	factory.requireJobAction(actor, "verify");
 	const passed = !killed && !signal?.aborted && code === 0 && before === after;
 	const summary = JSON.stringify({ command, exitCode: code, passed, before, after, truncated });
 	const evidence = state.publish({
@@ -216,14 +229,14 @@ export async function verify(factory: Factory, actor: string, command: string, s
 	return { ...check, tail: `${stdout}\n${stderr}`.slice(-1200) };
 }
 
-export function finish(factory: Factory, title?: string): Job {
+export async function finish(factory: Factory, title?: string): Promise<Job> {
 	factory.requireJobAction(LEAD, "finish");
 	const { state } = factory;
 	const job = state.job();
 	if (job.commit) return job;
 	if (!job.check?.passed) throw new Error("A successful job verification is required before finishing.");
 	assertIntegrationsSettled(factory, LEAD, job.id);
-	const commit = git.commitVerifiedTree(job.cwd, job.branch, job.check.tree, title || job.objective);
+	const commit = await git.commitVerifiedTree(job.cwd, job.branch, job.check.tree, title || job.objective);
 	const finished = { ...job, commit };
 	state.saveJob(finished);
 	return finished;

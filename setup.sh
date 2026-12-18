@@ -18,7 +18,7 @@ fi
 
 # Memory refines itself with the scout model. Configure it once; a later run keeps your choice.
 if [[ ! -e "$dir/memory/config.json" ]]; then
-	model="$(node --input-type=module -e 'import { loadProfiles } from "./factory/core/profiles.ts"; console.log(loadProfiles(process.argv[1]).scout.model);' "$dir")"
+	model="$(node --input-type=module -e 'import { loadConfig } from "./factory/core/config.ts"; console.log(loadConfig(process.argv[1]).profiles.scout.model);' "$dir")"
 	if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
 		"$root/bin/pi-factory" --agent-dir "$dir" memory configure "$model" 6
 	else

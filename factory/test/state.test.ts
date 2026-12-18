@@ -9,15 +9,15 @@ import * as jobs from "../core/jobs.ts";
 import { fixture } from "./fixture.ts";
 
 test("a report write failure is collectable and keeps the candidate worktree for inspection", async (t) => {
-	const { factory, replay } = fixture(t);
-	jobs.create(factory, { objective: "Keep evidence" });
+	const { factory, replay } = await fixture(t);
+	await jobs.create(factory, { objective: "Keep evidence" });
 	const publish = factory.state.publish.bind(factory.state);
 	t.mock.method(factory.state, "publish", (draft: Parameters<typeof publish>[0]) => {
 		if (draft.kind === "report") throw new Error("Report storage unavailable");
 		return publish(draft);
 	});
 
-	const id = factory.delegate(LEAD, { profile: "worker", objective: "kept.txt" });
+	const id = await factory.delegate(LEAD, { profile: "worker", objective: "kept.txt" });
 	const [result] = await factory.collect(LEAD);
 	assert.equal(result.status, "failed");
 	assert.match(result.summary, /Report storage unavailable/);
@@ -26,11 +26,11 @@ test("a report write failure is collectable and keeps the candidate worktree for
 	assert.equal(restored.candidate, undefined);
 	assert.ok(restored.result.artifacts.length);
 	assert.ok(existsSync(join(restored.cwd, "kept.txt")));
-	assert.throws(() => jobs.accept(factory, LEAD, id), /completed/);
+	await assert.rejects(async () => jobs.accept(factory, LEAD, id), /completed/);
 });
 
 test("an unrecorded completion surfaces as interrupted even when collected later", async (t) => {
-	const { factory, replay } = fixture(t);
+	const { factory, replay } = await fixture(t);
 	t.mock.method(
 		factory.state,
 		"updateRun",
@@ -39,7 +39,7 @@ test("an unrecorded completion surfaces as interrupted even when collected later
 		},
 		{ times: 1 },
 	);
-	const id = factory.delegate(LEAD, { profile: "scout", objective: "Inspect" });
+	const id = await factory.delegate(LEAD, { profile: "scout", objective: "Inspect" });
 	await new Promise<void>((resolve) => setImmediate(resolve));
 	assert.equal(factory.runningCount, 0);
 	assert.equal(replay().state.run(id).result?.status, "interrupted");
@@ -49,7 +49,7 @@ test("an unrecorded completion surfaces as interrupted even when collected later
 });
 
 test("run updates preserve independent usage, trace and delivery records across replay", async (t) => {
-	const { factory, host, replay } = fixture(t);
+	const { factory, host, replay } = await fixture(t);
 	host.execute = async (runtime, initial) => {
 		runtime.state.addUsage(initial.id, 120, 0.25);
 		runtime.state.updateRun(initial.id, { trace: "trace.jsonl" });
@@ -58,7 +58,7 @@ test("run updates preserve independent usage, trace and delivery records across 
 		assert.equal(initial.trace, undefined);
 		return agentResult("completed", "Reported");
 	};
-	const id = factory.delegate(LEAD, { profile: "scout", objective: "Inspect" });
+	const id = await factory.delegate(LEAD, { profile: "scout", objective: "Inspect" });
 	const [result] = await factory.collect(LEAD);
 	assert.equal(result.status, "completed", result.summary);
 	const restored = replay().state.run(id);
@@ -69,7 +69,7 @@ test("run updates preserve independent usage, trace and delivery records across 
 });
 
 test("replay counts recorded inferences once when a run stops before its final record", async (t) => {
-	const { factory, host, replay } = fixture(t);
+	const { factory, host, replay, recordUsage } = await fixture(t);
 	const ready = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
 	host.execute = async (runtime, run) => {
@@ -77,14 +77,14 @@ test("replay counts recorded inferences once when a run stops before its final r
 		const record = { ...usage, totalTokens: 40, cost: { ...usage.cost, total: 0.125 } };
 		for (let step = 0; step < 2; step++) {
 			runtime.state.addUsage(run.id, record.totalTokens, record.cost.total);
-			runtime.host.usage({ kind: "subagent", note: run.id, provider: "faux", model: "faux-1", usage: record });
+			recordUsage({ kind: "subagent", note: run.id, provider: "faux", model: "faux-1", usage: record });
 			if (!step) runtime.state.updateRun(run.id, { trace: "partial.jsonl" });
 		}
 		ready.resolve();
 		await release.promise;
 		return agentResult("completed", "Done");
 	};
-	const id = factory.delegate(LEAD, { profile: "scout", objective: "Inspect" });
+	const id = await factory.delegate(LEAD, { profile: "scout", objective: "Inspect" });
 	await ready.promise;
 	try {
 		const interrupted = replay().state.run(id);

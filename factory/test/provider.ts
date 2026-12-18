@@ -18,6 +18,12 @@ function hasMessage({ messages }: TranscriptContext, ...parts: string[]) {
 	});
 }
 
+function text(message: TranscriptContext["messages"][number] | undefined) {
+	if (!message) return "";
+	if (typeof message.content === "string") return message.content;
+	return message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+}
+
 export default function scriptedProvider(pi: ExtensionAPI) {
 	const faux = fauxProvider({ tokensPerSecond: 100000 });
 	pi.registerProvider(faux.provider);
@@ -57,11 +63,53 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 			reply,
 			(ctx) =>
 				fauxAssistantMessage(
-					hasMessage(ctx, "Uncollected results", "scout finished")
+					hasMessage(ctx, "uncollected results", "scout finished")
 						? "Collected scout reply."
 						: "Missing scout reply.",
 				),
 		]);
+	} else if (mode === "ask") {
+		faux.setResponses([
+			call("ask", { question: "Rename the public API?", options: ["yes", "no"] }),
+			call("job", { action: "init" }),
+			(ctx) =>
+				fauxAssistantMessage(
+					hasMessage(ctx, "No answer from the user") && hasMessage(ctx, "did not authorize")
+						? "Decided without the user."
+						: "Unexpected user channel.",
+				),
+		]);
+	} else if (mode === "escalate") {
+		// A scout asks, the lead forwards the question to the user and relays the answer. Either may ask next.
+		const step: FauxResponseFactory = (ctx) => {
+			const calls = ctx.messages.flatMap((message) =>
+				message.role === "assistant"
+					? message.content.flatMap((block) => (block.type === "toolCall" ? [block.name] : []))
+					: [],
+			);
+			const result = text(ctx.messages.findLast((message) => message.role === "toolResult"));
+			if (hasMessage(ctx, '"assignment":', "Choose a palette"))
+				return calls.includes("ask")
+					? call("submit_result", { status: "completed", summary: `Used ${result}` })
+					: call("ask", { question: "Blue or green palette?", options: ["blue", "green"] });
+			const last = calls.at(-1);
+			if (!last)
+				return call("delegate", {
+					assignments: [
+						{ profile: "scout", objective: "Choose a palette", model: "faux/faux-1", thinking: "off" },
+					],
+				});
+			if (last === "delegate" || last === "message") return call("await_results", {});
+			if (last === "ask")
+				return call("message", {
+					id: /run-[\w-]+/.exec(text(ctx.messages.find((m) => m.role === "toolResult")))?.[0] ?? "",
+					text: result,
+				});
+			const question = /"question":\{"question":"([^"]*)"/.exec(result)?.[1];
+			if (question) return call("ask", { question: `The scout asks: ${question}`, options: ["blue", "green"] });
+			return fauxAssistantMessage(`Scout reported: ${/"summary":"([^"]*)"/.exec(result)?.[1]}`);
+		};
+		faux.setResponses(Array.from({ length: 12 }, () => step));
 	} else if (mode === "resume") {
 		faux.setResponses([
 			(ctx) =>

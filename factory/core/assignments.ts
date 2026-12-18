@@ -6,7 +6,7 @@ import { type Assignment, LEAD, newId, type ResolvedAssignment, type Run } from 
 import type { Factory } from "./factory.ts";
 import { resolveProfile } from "./permissions.ts";
 
-export function prepareRun(factory: Factory, parent: string, assignment: Assignment): Run {
+export async function prepareRun(factory: Factory, parent: string, assignment: Assignment): Promise<Run> {
 	if (!assignment.objective.trim()) throw new Error("Specify a concrete objective.");
 	const { profile, workspace } = resolveProfile(factory.profiles, assignment);
 	if (workspace === "edit") factory.requireCapability(parent, "edit");
@@ -15,12 +15,8 @@ export function prepareRun(factory: Factory, parent: string, assignment: Assignm
 	if (scope) checkScope(owner?.assignment.scope, scope);
 
 	const job = factory.jobIdFor(parent);
-	if (assignment.reassigns !== undefined) {
-		const previous = factory.state.child(parent, assignment.reassigns);
-		if (previous.job !== job || !previous.result || previous.pending || previous.integrated) {
-			throw new Error("Reassign a finished, unintegrated direct child in the same job.");
-		}
-	}
+	if (assignment.reassigns !== undefined && factory.state.child(parent, assignment.reassigns).job !== job)
+		throw new Error("Reassign a direct child in the same job.");
 	const requirements = job ? [factory.state.job(job).requirements] : [];
 	const inputs = [...new Set([...requirements, ...(assignment.inputs ?? [])])];
 	for (const key of inputs) {
@@ -29,10 +25,12 @@ export function prepareRun(factory: Factory, parent: string, assignment: Assignm
 	}
 
 	const id = newId("run");
-	const source = factory.workspaceFor(parent, workspace === "edit" ? "write" : "read");
+	const source = await factory.workspaceFor(parent, workspace === "edit" ? "write" : "read");
 	const includeLocalChanges = Boolean(job || owner?.base);
-	const base = assignmentBase(factory, source, workspace, inputs, includeLocalChanges);
-	const cwd = base ? git.createWorktree(source, join(factory.state.directory, "worktrees", id), base) : source;
+	const base = await assignmentBase(factory, source, workspace, inputs, includeLocalChanges);
+	const cwd = base
+		? await git.createWorktree(source, join(factory.state.directory, "worktrees", id), base, await factory.shared())
+		: source;
 	return {
 		id,
 		parent,
@@ -44,10 +42,11 @@ export function prepareRun(factory: Factory, parent: string, assignment: Assignm
 		started: Date.now(),
 		tokens: 0,
 		cost: 0,
+		questions: [],
 	};
 }
 
-function assignmentBase(
+async function assignmentBase(
 	factory: Factory,
 	source: string,
 	workspace: ResolvedAssignment["workspace"],
@@ -61,7 +60,7 @@ function assignmentBase(
 		if (patches.length) {
 			const tree = patches[0].tree;
 			if (!tree) throw new Error("This patch has no Git tree. Use job snapshot to capture a testable revision.");
-			return git.commitTree(source, tree, "Factory review snapshot", git.head(source));
+			return git.commitTree(source, tree, "Factory review snapshot", await git.head(source));
 		}
 	}
 	// Never copy dirty files from the original repository into a new worktree.

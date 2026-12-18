@@ -1,6 +1,7 @@
 // The same policy drives Pi's tool list and the checks before a job operation runs.
+
+import { type AgentProfile, type Capability, isModelName, type Profiles } from "./config.ts";
 import { type Assignment, LEAD } from "./contracts.ts";
-import { type AgentProfile, type Capability, isModelName, type Profiles } from "./profiles.ts";
 
 interface JobRule {
 	action: string;
@@ -9,17 +10,17 @@ interface JobRule {
 }
 
 // A domain lead has its own worktree. Only the root can switch jobs or commit a task branch.
+// Accepting a patch needs both delegation (it has children) and an editable worktree to apply it to.
 const jobRules = [
 	{ action: "select", leadOnly: true, requires: [] },
-	{ action: "leave", leadOnly: true, requires: [] },
 	{ action: "create", leadOnly: true, requires: ["edit"] },
 	{ action: "reopen", leadOnly: true, requires: ["edit"] },
 	{ action: "finish", leadOnly: true, requires: ["edit"] },
 	{ action: "init", leadOnly: true, requires: ["edit"] },
-	{ action: "publish", leadOnly: false, requires: ["publish"] },
-	{ action: "snapshot", leadOnly: false, requires: ["publish", "edit"] },
-	{ action: "accept", leadOnly: false, requires: ["integrate", "edit"] },
-	{ action: "reject", leadOnly: false, requires: ["integrate", "edit"] },
+	{ action: "publish", leadOnly: false, requires: [] },
+	{ action: "snapshot", leadOnly: false, requires: ["edit"] },
+	{ action: "accept", leadOnly: false, requires: ["delegate", "edit"] },
+	{ action: "reject", leadOnly: false, requires: ["delegate", "edit"] },
 	{ action: "verify", leadOnly: false, requires: ["verify"] },
 ] as const satisfies readonly JobRule[];
 
@@ -52,11 +53,7 @@ export function resolveProfile(profiles: Profiles, assignment: Assignment) {
 	profile.thinking = assignment.thinking ?? profile.thinking;
 	const workspace = assignment.workspace ?? (profile.capabilities.includes("edit") ? "edit" : "read");
 	if (workspace === "edit" && !profile.capabilities.includes("edit")) throw new Error("Profile cannot edit.");
-	if (workspace !== "edit") {
-		profile.capabilities = profile.capabilities.filter(
-			(capability) => capability !== "edit" && capability !== "integrate",
-		);
-	}
+	if (workspace !== "edit") profile.capabilities = profile.capabilities.filter((capability) => capability !== "edit");
 	if (workspace === "read")
 		profile.capabilities = profile.capabilities.filter((capability) => capability !== "verify");
 	return { profile, workspace };

@@ -9,17 +9,17 @@ import type { FactoryReport } from "../core/report.ts";
 import { REPORT_ENTRY } from "../pi/report.ts";
 import { git, head } from "../workspace/git.ts";
 
-function setup(t: TestContext) {
+async function setup(t: TestContext) {
 	const dir = mkdtempSync(join(tmpdir(), "factory-cli-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const agentDir = join(dir, "agent");
 	const cwd = join(dir, "project");
 	mkdirSync(cwd);
 	mkdirSync(agentDir);
-	git(cwd, ["init", "-q"]);
-	git(cwd, ["config", "user.name", "Factory test"]);
-	git(cwd, ["config", "user.email", "test@example.org"]);
-	git(cwd, ["commit", "--allow-empty", "-qm", "initial"]);
+	await git(cwd, ["init", "-q"]);
+	await git(cwd, ["config", "user.name", "Factory test"]);
+	await git(cwd, ["config", "user.email", "test@example.org"]);
+	await git(cwd, ["commit", "--allow-empty", "-qm", "initial"]);
 	writeFileSync(
 		join(agentDir, "factory.json"),
 		JSON.stringify({ profiles: { lead: { model: "faux/faux-1", thinking: "off" } } }),
@@ -67,9 +67,9 @@ function setup(t: TestContext) {
 	return { cwd, invoke, json };
 }
 
-test("launcher honors agent-dir, routes real Pi writes into a task worktree, emits clean JSON and resumes", (t) => {
-	const { cwd, invoke, json } = setup(t);
-	const initial = head(cwd);
+test("launcher honors agent-dir, routes real Pi writes into a task worktree, emits clean JSON and resumes", async (t) => {
+	const { cwd, invoke, json } = await setup(t);
+	const initial = await head(cwd);
 	const events = json("direct");
 	assert.equal(events[0].type, "session");
 	assert.equal(events.at(-1)?.type, "agent_settled");
@@ -77,9 +77,9 @@ test("launcher honors agent-dir, routes real Pi writes into a task worktree, emi
 	const changes = events.filter((e) => e.entry?.customType === FACTORY_ENTRY).map((e) => e.entry?.data as Change);
 	const job = changes.findLast((c) => c.kind === "job");
 	assert.ok(job?.kind === "job" && job.value.commit && job.value.check?.passed);
-	assert.equal(head(cwd), initial);
+	assert.equal(await head(cwd), initial);
 	assert.ok(!existsSync(join(cwd, "smoke.txt")));
-	assert.equal(git(cwd, ["show", `${job.value.commit}:smoke.txt`]), "factory works");
+	assert.equal(await git(cwd, ["show", `${job.value.commit}:smoke.txt`]), "factory works");
 	const reports = events.filter((event) => event.entry?.customType === REPORT_ENTRY);
 	assert.equal(reports.length, 1);
 	const report = reports[0].entry?.data as FactoryReport;
@@ -97,8 +97,8 @@ test("launcher honors agent-dir, routes real Pi writes into a task worktree, emi
 	assert.doesNotMatch(resumed.stderr, /Peak lead context/);
 });
 
-test("a one-shot run drains detached work, wakes the parent once and charges child usage once", (t) => {
-	const { json } = setup(t);
+test("a one-shot run drains detached work, wakes the parent once and charges child usage once", async (t) => {
+	const { json } = await setup(t);
 	const events = json("delegate");
 	assert.equal(events.filter((e) => e.entry?.kind === "subagent").length, 1);
 	assert.equal(events.filter((e) => e.entry?.customType === "factory.results").length, 1);
@@ -107,8 +107,13 @@ test("a one-shot run drains detached work, wakes the parent once and charges chi
 	assert.equal(reply?.message?.content[0].text, "Collected scout reply.");
 });
 
-test("print sends the job report to stderr and keeps stdout usable in scripts", (t) => {
-	const { invoke } = setup(t);
+test("without a user, the root's questions and Git initialization fall back to its own decision", async (t) => {
+	const { invoke } = await setup(t);
+	assert.equal(invoke("ask").stdout.trim(), "Decided without the user.");
+});
+
+test("print sends the job report to stderr and keeps stdout usable in scripts", async (t) => {
+	const { invoke } = await setup(t);
 	const { stdout, stderr } = invoke("direct");
 	assert.equal(stdout.trim(), "Factory direct reply.");
 	assert.match(stderr, /Peak lead context/);
@@ -116,12 +121,12 @@ test("print sends the job report to stderr and keeps stdout usable in scripts", 
 	assert.doesNotMatch(stderr, /Reassignments|Patches|Delegated/);
 });
 
-test("missing optional memory commands stop before launching a chat", (t) => {
+test("missing optional memory commands stop before launching a chat", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "factory-alone-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const path = join(root, "factory");
 	mkdirSync(join(path, "core"), { recursive: true });
-	for (const file of ["launch.mjs", "core/profiles.ts"])
+	for (const file of ["launch.mjs", "core/config.ts"])
 		copyFileSync(join(import.meta.dirname, "..", file), join(path, file));
 	for (const prefix of [[], ["--agent-dir", root]]) {
 		const result = spawnSync(

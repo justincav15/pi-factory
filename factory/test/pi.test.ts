@@ -7,81 +7,89 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall, type TranscriptContex
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
-import { buildReport } from "../core/report.ts";
 import { childRunner } from "../pi/child-session.ts";
 import { projectMessages } from "../pi/context.ts";
+import { reportFor } from "../pi/report.ts";
 import { fixture } from "./fixture.ts";
 
-test("projection keeps current outputs and messages intact while providing a reference to consumed output", () => {
-	const content = "x".repeat(6000);
-	const result: AgentMessage = {
+test("projection keeps recent turns intact and replaces older large outputs with a pointer", () => {
+	const content = "x".repeat(9000);
+	const result = (id: string, text = content): Extract<AgentMessage, { role: "toolResult" }> => ({
 		role: "toolResult",
-		toolCallId: "id",
+		toolCallId: id,
 		toolName: "read",
-		content: [{ type: "text", text: content }],
+		content: [{ type: "text", text }],
 		isError: false,
 		timestamp: 0,
-	};
+	});
 	const user: AgentMessage = { role: "user", content, timestamp: 0 };
-	const projected = projectMessages([user, result, fauxAssistantMessage("next"), result]);
+	const old = result("old");
+	const small = result("small", "short");
+	const recent = result("recent");
+	const messages = [user, old, small, fauxAssistantMessage("one"), recent, fauxAssistantMessage("two"), result("now")];
+	assert.equal(projectMessages(messages, 3), messages);
+	const projected = projectMessages(messages, 2);
 	assert.equal(projected[0], user);
-	assert.equal(projected[3], result);
+	assert.equal(projected[2], small);
+	assert.equal(projected[4], recent);
 	const previous = projected[1];
 	assert.ok(previous.role === "toolResult" && previous.content[0].type === "text");
-	assert.match(previous.content[0].text, /toolCallId=id/);
-	assert.equal(result.content[0].type === "text" && result.content[0].text, content);
+	assert.match(previous.content[0].text, /toolCallId=old/);
+	assert.equal(old.content[0].type === "text" && old.content[0].text, content);
 });
 
 const submit = (params: Parameters<typeof fauxToolCall>[1]) =>
 	fauxAssistantMessage(fauxToolCall("submit_result", params), { stopReason: "toolUse" });
 
-test("a child that answers in prose is reminded once, then returns blocked instead of completed", async (t) => {
-	const { dir, factory, host } = fixture(t);
+test("a child that answers in prose is reminded, then fails instead of completing", async (t) => {
+	const { dir, factory, host, recordUsage } = await fixture(t);
 	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
 	const faux = fauxProvider({ tokensPerSecond: 100000 });
 	runtime.registerNativeProvider(faux.provider);
-	host.execute = childRunner(dir, new ModelRegistry(runtime), false);
+	host.execute = childRunner(dir, new ModelRegistry(runtime), false, recordUsage);
 	faux.setResponses([
 		fauxAssistantMessage("Looks fine to me."),
-		submit({ status: "completed", summary: "Checked", findings: ["No issue"] }),
+		submit({ status: "completed", summary: "Checked", decisions: ["Skipped docs"], findings: ["No issue"] }),
 		fauxAssistantMessage("Still no tool call."),
+		fauxAssistantMessage("Again."),
 		fauxAssistantMessage("And again."),
 	]);
-	const reminded = factory.delegate(LEAD, { profile: "scout", model: "faux/faux-1", objective: "Check" });
+	const reminded = await factory.delegate(LEAD, { profile: "scout", model: "faux/faux-1", objective: "Check" });
 	await factory.collect(LEAD);
 	const result = factory.state.run(reminded).result;
 	assert.equal(result?.status, "completed", result?.summary);
 	assert.deepEqual(result?.findings, ["No issue"]);
+	assert.deepEqual(result?.decisions, ["Skipped docs"]);
 
-	const silent = factory.delegate(LEAD, { profile: "scout", model: "faux/faux-1", objective: "Check again" });
+	const silent = await factory.delegate(LEAD, { profile: "scout", model: "faux/faux-1", objective: "Check again" });
 	await factory.collect(LEAD);
-	const blocked = factory.state.run(silent).result;
-	assert.equal(blocked?.status, "blocked");
-	assert.match(blocked?.summary ?? "", /No result was submitted.*And again/s);
+	const failed = factory.state.run(silent).result;
+	assert.equal(failed?.status, "failed");
+	assert.match(failed?.summary ?? "", /No result was submitted.*And again/s);
 });
 
 test("a child retries a transient provider error instead of failing the assignment", async (t) => {
-	const { dir, factory, host } = fixture(t);
+	const { dir, factory, host, recordUsage } = await fixture(t);
 	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
 	const faux = fauxProvider({ tokensPerSecond: 100000 });
 	runtime.registerNativeProvider(faux.provider);
-	host.execute = childRunner(dir, new ModelRegistry(runtime), false);
+	host.execute = childRunner(dir, new ModelRegistry(runtime), false, recordUsage);
 	faux.setResponses([
 		fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 overloaded" }),
 		submit({ status: "completed", summary: "Recovered" }),
 	]);
-	const id = factory.delegate(LEAD, { profile: "scout", model: "faux/faux-1", objective: "Survive" });
+	const id = await factory.delegate(LEAD, { profile: "scout", model: "faux/faux-1", objective: "Survive" });
 	await factory.collect(LEAD);
 	assert.equal(factory.state.run(id).result?.status, "completed", factory.state.run(id).result?.summary);
 });
 
 test("Pi SDK child uses a fresh trace, the chosen model, scoped tools and one usage record per inference", async (t) => {
-	const { dir, factory, host, records } = fixture(t);
+	const { dir, factory, host, records, recordUsage } = await fixture(t);
 	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
 	const faux = fauxProvider({ tokensPerSecond: 100000 });
 	runtime.registerNativeProvider(faux.provider);
-	host.execute = childRunner(dir, new ModelRegistry(runtime), false);
-	const job = jobs.create(factory, { objective: "SDK", requirements: "Follow the request precisely." });
+	host.execute = childRunner(dir, new ModelRegistry(runtime), false, recordUsage);
+	const job = await jobs.create(factory, { objective: "SDK", requirements: "Follow the request precisely." });
 	const plan = jobs.publish(factory, LEAD, {
 		kind: "plan",
 		title: "Contract",
@@ -101,7 +109,7 @@ test("Pi SDK child uses a fresh trace, the chosen model, scoped tools and one us
 		}),
 		submit({ status: "completed", summary: "Implemented" }),
 	]);
-	const child = factory.delegate(LEAD, {
+	const child = await factory.delegate(LEAD, {
 		profile: "worker",
 		model: "faux/faux-1",
 		thinking: "off",
@@ -135,24 +143,28 @@ test("Pi SDK child uses a fresh trace, the chosen model, scoped tools and one us
 	assert.equal(records.length, 3);
 	assert.ok(records.every((r) => r.note === child));
 	assert.ok(!existsSync(join(job.cwd, "hello.txt")));
-	jobs.accept(factory, LEAD, child);
+	await jobs.accept(factory, LEAD, child);
 	assert.equal(readFileSync(join(job.cwd, "hello.txt"), "utf8"), "hello\n");
-	const bad = factory.delegate(LEAD, { profile: "scout", model: "nonexistent/not-real", objective: "Unavailable" });
+	const bad = await factory.delegate(LEAD, {
+		profile: "scout",
+		model: "nonexistent/not-real",
+		objective: "Unavailable",
+	});
 	await factory.collect(LEAD);
 	assert.match(factory.state.run(bad).result?.summary ?? "", /Unknown model/);
 	assert.equal(records.length, 3);
 });
 
 test("a Pi domain lead rejects a patch and integrates its replacement without duplicating usage", async (t) => {
-	const { factory, dir, host, records, session, replay } = fixture(t);
+	const { factory, dir, host, records, session, replay, recordUsage } = await fixture(t);
 	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
 	const supervisor = fauxProvider({ provider: "supervisor", tokensPerSecond: 100000 });
 	const worker = fauxProvider({ provider: "implementer", tokensPerSecond: 100000 });
 	runtime.registerNativeProvider(supervisor.provider);
 	runtime.registerNativeProvider(worker.provider);
-	host.execute = childRunner(dir, new ModelRegistry(runtime), false);
-	const job = jobs.create(factory, { objective: "Delegate to domain" });
-	const domain = factory.delegate(LEAD, {
+	host.execute = childRunner(dir, new ModelRegistry(runtime), false, recordUsage);
+	const job = await jobs.create(factory, { objective: "Delegate to domain" });
+	const domain = await factory.delegate(LEAD, {
 		profile: "domainLead",
 		objective: "Own domain",
 		model: "supervisor/faux-1",
@@ -180,7 +192,7 @@ test("a Pi domain lead rejects a patch and integrates its replacement without du
 				assignments: [{ ...assignment, reassigns: attempt(0), decisions: ["Include a trailing newline."] }],
 			}),
 		call("await_results", {}),
-		() => call("job", { action: "accept", id: attempt(1) }),
+		() => call("job", { action: "accept", ids: [attempt(1)] }),
 		submit({ status: "completed", summary: "Domain complete" }),
 	]);
 	worker.setResponses([
@@ -201,10 +213,10 @@ test("a Pi domain lead rejects a patch and integrates its replacement without du
 	assert.equal(records.filter((r) => r.note === nested.id).length, 2);
 	assert.equal(records.length, 11);
 	assert.ok(!existsSync(join(job.cwd, "module/a")));
-	jobs.accept(factory, LEAD, domain);
+	await jobs.accept(factory, LEAD, domain);
 	assert.equal(readFileSync(join(job.cwd, "module/a"), "utf8"), "nested\n");
 
-	const report = buildReport(replay().state, session.getBranch(), job.id);
+	const report = await reportFor(replay().state, session.getBranch(), job.id);
 	assert.equal(
 		report.delegatedTokens,
 		records.reduce((sum, record) => sum + record.usage.totalTokens, 0),
@@ -214,4 +226,43 @@ test("a Pi domain lead rejects a patch and integrates its replacement without du
 	assert.equal(report.reassignments, 1);
 	assert.equal(report.agents[1].parent, domain);
 	assert.equal(report.patches.accepted, 2);
+});
+
+test("the cheap tier repairs out-of-scope edits before the parent sees them", async (t) => {
+	const { dir, factory, host, recordUsage } = await fixture(t);
+	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
+	const faux = fauxProvider({ tokensPerSecond: 100000 });
+	runtime.registerNativeProvider(faux.provider);
+	host.execute = childRunner(dir, new ModelRegistry(runtime), false, recordUsage);
+	const job = await jobs.create(factory, { objective: "Repair" });
+	const call = (name: string, params: Parameters<typeof fauxToolCall>[1]) =>
+		fauxAssistantMessage(fauxToolCall(name, params), { stopReason: "toolUse" });
+	let repairPrompt = "";
+	faux.setResponses([
+		call("write", { path: "src/a.txt", content: "a\n" }),
+		call("bash", { command: "printf formatted > other.txt" }),
+		submit({ status: "completed", summary: "Implemented" }),
+		(ctx) => {
+			const message = ctx.messages.findLast((item) => item.role === "user");
+			const content = message?.content;
+			repairPrompt =
+				(typeof content === "string" ? content : content?.find((block) => block.type === "text")?.text) ?? "";
+			return call("bash", { command: "rm other.txt" });
+		},
+		submit({ status: "completed", summary: "Reverted" }),
+	]);
+	const id = await factory.delegate(LEAD, {
+		profile: "worker",
+		model: "faux/faux-1",
+		thinking: "off",
+		objective: "Edit a",
+		scope: ["src"],
+	});
+	const [result] = await factory.collect(LEAD);
+	assert.equal(result.status, "completed", result.summary);
+	assert.equal(result.summary, "Reverted");
+	assert.match(repairPrompt, /outside your scope: other.txt/);
+	assert.deepEqual(factory.state.run(id).candidate?.paths, ["src/a.txt"]);
+	await jobs.accept(factory, LEAD, id);
+	assert.equal(readFileSync(join(job.cwd, "src/a.txt"), "utf8"), "a\n");
 });

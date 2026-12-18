@@ -1,7 +1,7 @@
 // Interactive commands and status rendering. Print and JSON mode use Pi's native output.
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { LEAD } from "../core/contracts.ts";
+import { LEAD, openQuestion } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import type { SessionState } from "../core/state.ts";
 import { artifactList, brief, inspect } from "../core/views.ts";
@@ -12,8 +12,15 @@ export function displayStatus(ctx: ExtensionContext, state: SessionState) {
 	const job = state.activeJobId ? state.job() : undefined;
 	const runs = [...state.runs.values()];
 	const live = runs.filter((run) => !run.result);
+	const waiting = live.filter((run) => openQuestion(run)).length;
 	const cost = runs.reduce((total, run) => total + run.cost, 0);
-	const stats = ["factory", job?.branch ?? "no job", `${live.length} running`, `$${cost.toFixed(4)} delegated`];
+	const stats = [
+		"factory",
+		job?.branch ?? "no job",
+		`${live.length} running`,
+		...(waiting ? [`${waiting} waiting`] : []),
+		`$${cost.toFixed(4)} delegated`,
+	];
 	ctx.ui.setStatus("factory", stats.join(" · "));
 	const lines = live
 		.slice(0, 4)
@@ -49,7 +56,8 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 			`Factory · ${join(agentDir, "factory.json")}`,
 			...Object.entries(factory.profiles).map(([name, profile]) => `${name}  ${profile.model}  ${profile.thinking}`),
 			"/report [job-id|session] [page]  /jobs  /agents  /artifacts  /inspect <id>",
-			"/steer <id> <text>  /cancel <id>",
+			"/message <id> <text>  /cancel <id>",
+			`Shared from checkout: ${factory.sharedPatterns.join(", ") || "none"}`,
 			`Session data ${factory.state.directory}`,
 			"Trusted local worktrees. Shell commands can access the host.",
 		].join("\n"),
@@ -65,11 +73,11 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 	command("inspect", "Inspect a job, assignment or exact artifact version", (factory, id) =>
 		inspect(factory.state, LEAD, id || undefined),
 	);
-	command("steer", "Send a correction to a live assignment", async (factory, args) => {
+	command("message", "Answer a waiting assignment's question or steer a live one", async (factory, args) => {
 		const [id, ...words] = args.split(/\s+/);
-		if (!words.length) throw new Error("Usage: /steer <id> <message>");
-		await factory.steer(LEAD, id, words.join(" "));
-		return "Steering queued.";
+		if (!words.length) throw new Error("Usage: /message <id> <text>");
+		const outcome = await factory.message(LEAD, id, words.join(" "));
+		return outcome === "answered" ? `Answered ${id}` : "Steering queued.";
 	});
 	command("cancel", "Cancel a running assignment and its descendants", async (factory, id) => {
 		await factory.cancel(LEAD, id);
@@ -92,7 +100,9 @@ function listAgents(state: SessionState) {
 	const lines: string[] = [];
 	function walk(parent: string, padding: string) {
 		for (const run of state.children(parent)) {
-			const status = run.rejection ? "rejected" : (run.result?.status ?? "running");
+			const status = run.rejection
+				? "rejected"
+				: (run.result?.status ?? (openQuestion(run) ? "waiting" : "running"));
 			const cost = run.cost.toFixed(4);
 			lines.push(
 				`${padding}${run.id} ${run.assignment.profile} ${status} $${cost} ${brief(run.assignment.objective, 60)}`,

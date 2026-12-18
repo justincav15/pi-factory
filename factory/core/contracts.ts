@@ -1,7 +1,7 @@
-// The assignment schema is both the model's tool contract and the source of the TypeScript type.
+// The tool schemas are both the model's contract and the source of the TypeScript types.
 import { randomUUID } from "node:crypto";
 import { type Static, Type } from "typebox";
-import { type AgentProfile, THINKING_LEVELS } from "./profiles.ts";
+import { type AgentProfile, THINKING_LEVELS } from "./config.ts";
 
 export const FACTORY_ENTRY = "factory.v1";
 export const LEAD = "lead";
@@ -14,13 +14,12 @@ function notes(description: string) {
 export const assignmentSchema = Type.Object({
 	profile: Type.String(),
 	objective: Type.String(),
-	specialization: Type.Optional(Type.String()),
 	inputs: notes("Exact artifact revisions to share, e.g. a-123@2."),
 	decisions: notes("Settled choices to implement."),
 	references: notes("Relevant paths, symbols or examples. Does not grant write access."),
 	constraints: notes("Requirements and boundaries to preserve."),
 	acceptance: notes("Observable outcomes or commands to check."),
-	escalateIf: notes("When to return blocked and ask the parent for a decision."),
+	escalateIf: notes("Situations where the child must ask before deciding."),
 	reassigns: Type.Optional(
 		Type.String({ pattern: "\\S", description: "Previous direct run ID this assignment replaces." }),
 	),
@@ -35,6 +34,17 @@ export const assignmentSchema = Type.Object({
 });
 
 export type Assignment = Static<typeof assignmentSchema>;
+
+export const questionSchema = Type.Object({
+	question: Type.String({ pattern: "\\S", description: "The decision needed and why it is outside your contract." }),
+	options: Type.Optional(Type.Array(Type.String({ pattern: "\\S" }), { description: "Concrete choices." })),
+	recommendation: Type.Optional(Type.String({ description: "Your preferred answer and its trade-off." })),
+});
+
+export type QuestionRequest = Static<typeof questionSchema>;
+
+/** One escalation and, once given, the parent's answer. */
+export type Question = QuestionRequest & { answer?: string };
 
 /** Delegation fills both defaults before saving a run or starting its Pi session. */
 export type ResolvedAssignment = Assignment & {
@@ -70,12 +80,14 @@ export type Artifact = Readonly<{
 	tree?: string;
 }>;
 
+/** A child reports completed or failed. The runtime adds cancelled and interrupted. */
 export interface AgentResult {
-	status: "completed" | "blocked" | "failed" | "cancelled" | "interrupted";
+	status: "completed" | "failed" | "cancelled" | "interrupted";
 	summary: string;
 	artifacts: ArtifactRef[];
+	/** Choices the child made inside its contract, for the parent to audit without being asked. */
+	decisions: string[];
 	findings: string[];
-	unresolvedQuestions: string[];
 }
 
 export interface Check {
@@ -112,6 +124,7 @@ export type Run = Readonly<{
 	ended?: number;
 	tokens: number;
 	cost: number;
+	questions: readonly Question[];
 	check?: Check;
 	result?: AgentResult;
 	candidate?: Candidate;
@@ -141,5 +154,11 @@ export function artifactRef(artifact: Artifact): ArtifactRef {
 }
 
 export function agentResult(status: AgentResult["status"], summary: string): AgentResult {
-	return { status, summary, artifacts: [], findings: [], unresolvedQuestions: [] };
+	return { status, summary, artifacts: [], decisions: [], findings: [] };
+}
+
+/** A live run's last question waits for its parent until answered. */
+export function openQuestion(run: Run): Question | undefined {
+	const last = run.questions.at(-1);
+	return !run.result && last && last.answer === undefined ? last : undefined;
 }

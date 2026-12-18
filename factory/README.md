@@ -2,7 +2,7 @@
 
 Run `pi-factory` in a trusted project. Give the lead an outcome in ordinary language. It can investigate directly, make a small fix itself, or coordinate other Pi sessions. Planning and independent review are optional. Factory runs in the foreground Pi process. A separate memory extension can refine saved knowledge in scheduled batches.
 
-**Maintaining the harness?** The [maintainer guide](ARCHITECTURE.md) maps each responsibility to its source and tests, follows one patch from assignment to commit, and explains recovery.
+The [harness map](../HARNESS.md) connects both extensions and their storage. The [Factory maintainer guide](ARCHITECTURE.md) maps each responsibility to its source and tests, follows one patch from assignment to commit, and explains recovery.
 
 ## Start here
 
@@ -58,7 +58,7 @@ The lead may work while children run. Before the run settles, outstanding result
 | `/report <job-id>` or `/report session` | A specific job or the entire selected Pi branch. Append a page number for large agent trees |
 | `/artifacts` | Latest artifact revisions and stale dependencies |
 | `/inspect <id>` | A job, an assignment, or an exact artifact such as `a-…@2` |
-| `/steer <id> <message>` | Send a correction to a running descendant |
+| `/message <id> <text>` | Answer a waiting direct child, or send a correction to any running descendant |
 | `/cancel <id>` | Stop an assignment and its descendants |
 | `/compact` | Use Pi compaction and restore a concise job summary |
 
@@ -75,18 +75,18 @@ Use `/report session` to include read-only investigations and planning before a 
 
 ## Workspaces and recovery
 
-- Reading and planning can start without Git. Edits, shell access, and writable delegation use a task worktree. New independent jobs start at committed `HEAD`. Dirty, staged, untracked, and ignored files in the original checkout stay there. Install dependencies in the task worktree when needed.
-- For an empty project the lead can initialize an empty Git base with explicit user permission. That operation leaves local files untracked or staged as they were. Commit any existing project files you want included in the base first.
+- Reading and planning can start without Git. Edits, shell access, and writable delegation use a task worktree. New independent jobs start at committed `HEAD`. Dirty, staged, untracked, and ignored files in the original checkout stay there. Paths listed in `shared` (default `node_modules`) are symlinked from the original checkout into every worktree, so children can run checks without installing. A path is linked only if Git ignores the link: `.gitignore` must use `node_modules`, not `node_modules/`, which matches directories only. Installing into a linked path changes your checkout, so agents treat dependency changes as a decision to ask about.
+- For an empty project the lead can initialize an empty Git base after you confirm it in a dialog. Without an interactive interface, initialization is refused. That operation leaves local files untracked or staged as they were. Commit any existing project files you want included in the base first.
 - A follow-up can reopen a finished branch, select another open job, or create a dependent branch from a previous job's commit or current snapshot. A running assignment keeps its original job when the lead switches tasks.
 - File writes check the worktree boundary and any repository-relative scope. The complete worker diff is checked again before it becomes eligible for acceptance. Commands execute locally with your user permissions. **Git worktrees provide file separation only.** Shell commands, Git hooks, other extensions, and project code can reach the host, credentials, network, and other paths. Use a separate container or VM for untrusted code. Use a single writer for each session and task branch.
 - Acceptance checks for overlapping changes and records the expected trees before and after applying the patch. After a crash during acceptance on the job branch, inspect the pending assignment and repeat acceptance. It recognizes an already applied patch. If the tree has diverged, reconcile the worktree before resuming. A pending write inside an interrupted domain belongs to that domain’s private worktree. Inspect its files and explicitly reassign any work worth recovering. Interrupted model runs are marked for inspection and explicit reassignment. They never restart automatically.
 - A passing verification command must leave the Git tree unchanged. A later edit invalidates it. Starting a new check clears the previous pass, even if the command fails to start. Finishing stages the verified paths and uses normal local Git commit hooks. Only the local task branch advances. The factory never automatically merges or pushes. Use `git diff HEAD...<task-branch>` to review a finished branch or work directly in the path from `/jobs`.
-- Task worktrees stay available for follow-ups. Accepted child worktrees are removed when their contents match the recorded patch and cleanup is safe. Failed, conflicting, unexpectedly dirty, and ignored-file worktrees may be retained. Inspect with `git worktree list`. Use `git worktree remove <path>` only after checking the work and deciding you no longer need that workspace. The local branch remains.
+- Task worktrees stay available for follow-ups. Child worktrees are removed when their work exists elsewhere: an accepted patch that still matches, or no changes at all. Ignored files such as build output and shared links do not prevent removal. Failed, rejected, conflicting and unexpectedly changed worktrees are retained. Inspect with `git worktree list`. Use `git worktree remove <path>` only after checking the work and deciding you no longer need that workspace. The local branch remains.
 - Pi's active session branch records job and assignment state. Exact artifacts, command output, and child session traces live under `<agent-dir>/factory/<session-id>/`. These can contain sensitive project data. Keep this directory private and outside the repository. Pi's `--no-session` disables normal parent resumption. It does not erase the child artifacts or worktrees. Pi tree navigation changes conversation state and leaves Git files in place.
 
 ## Profiles and delegation
 
-Edit `~/.pi/agent/factory.json` and restart. `--agent-dir` and `PI_CODING_AGENT_DIR` select another configuration directory. See [the installed defaults](factory.example.json) and [profile definitions](core/profiles.ts). Override just the fields you need. Arrays replace inherited arrays.
+Edit `~/.pi/agent/factory.json` and restart. `--agent-dir` and `PI_CODING_AGENT_DIR` select another configuration directory. See [the installed defaults](factory.example.json) and [profile definitions](core/config.ts). Override just the fields you need. Arrays replace inherited arrays. The optional top-level `shared` array lists ignored repository paths, with globs, to link into worktrees, for example `["node_modules", "packages/*/node_modules"]`.
 
 | Profile | Default model | Thinking | Responsibility |
 | --- | --- | --- | --- |
@@ -108,29 +108,30 @@ Edit `~/.pi/agent/factory.json` and restart. `--agent-dir` and `PI_CODING_AGENT_
 }
 ```
 
-Custom profiles inherit from a built-in profile. They can change `model`, `thinking`, `instructions`, `tools`, and `capabilities`. The capabilities are `delegate`, `edit`, `verify`, `integrate`, and `publish`. A lead can override the model, thinking level, or specialization for one assignment. The launcher's `--model` and `--thinking` flags apply to the interactive lead. An unknown child model fails explicitly. Pi may adapt thinking levels to model support.
+Custom profiles inherit from a built-in profile. They can change `model`, `thinking`, `instructions`, `tools`, and `capabilities`. The capabilities are `delegate`, `edit` and `verify`. Accepting or rejecting a patch needs `delegate` and `edit`. Every role can publish artifacts. A lead can override the model or thinking level for one assignment. The launcher's `--model` and `--thinking` flags apply to the interactive lead. An unknown child model fails explicitly. Pi may adapt thinking levels to model support.
 
-The [permission rules](core/permissions.ts) combine the profile, workspace and actor. A child with the `lead` profile still has a parent. Only the root can create, select, leave, reopen, initialize or finish a job.
+The [permission rules](core/permissions.ts) combine the profile, workspace and actor. A child with the `lead` profile still has a parent. Only the root can create, select, reopen, initialize or finish a job.
 
 | Default profile | Workspace | Job actions | Can delegate |
 | --- | --- | --- | --- |
 | Lead | Selected task branch for edits | All actions | Yes |
 | Domain lead | Private editable worktree | Publish, snapshot, accept, reject, verify | Yes |
-| Worker | Private editable worktree | Verify | No |
-| Scout | Read-only | None | No |
-| Reviewer | Read-only by default | Verify in a snapshot only | No |
+| Worker | Private editable worktree | Publish, snapshot, verify | No |
+| Scout | Read-only | Publish | No |
+| Reviewer | Read-only by default | Publish, and verify in a snapshot | No |
 
 The model sees only the job actions and fields that apply to its role. A default worker can edit scoped files and run checks. Its parent decides whether to accept or reject the patch.
 
-Six tools provide the model interface.
+Seven tools provide the model interface.
 
 | Tool | Purpose |
 | --- | --- |
-| `job` | Create, select, leave, reopen, initialize, publish, snapshot, accept, reject, verify, or finish within the caller's capabilities |
+| `job` | Create, select, reopen, initialize, publish, snapshot, accept (a batch), reject, verify, or finish within the caller's capabilities |
 | `delegate` | Dispatch one or more assignments, returning IDs immediately |
 | `inspect` | Retrieve inventory, exact artifacts, full results, traces, or earlier tool output by call ID, with paging |
-| `await_results` | Collect selected children, the next result, or all uncollected children |
-| `steer` | Correct a live assignment |
+| `await_results` | Collect selected children, the next result, or all uncollected children. Returns early when a child asks a question |
+| `ask` | Ask the parent for a decision and wait for the answer. The root asks you |
+| `message` | Answer a waiting direct child, or correct any running descendant |
 | `cancel` | Cancel a subtree |
 
 Children start with their role, assignment, original job requirements, selected artifacts, and trusted root project instructions when available. Parent transcripts stay separate. Read-only reviewers get no shell. For isolated tests, give a reviewer `workspace: "snapshot"` and the exact patch reference from a worker or `job snapshot`. These references include the Git tree to test. A manually published diff has no tree. The parent assigns file or directory scope to a worker. A domain lead can narrow that scope for descendants.
@@ -155,11 +156,21 @@ For example, the lead could send this `delegate` request for the pagination fix.
 }
 ```
 
-`references` point to useful examples. They grant no write access. `scope` lists writable files or directories. Use `inputs` for exact artifact revisions, such as a reviewed plan. A worker can return `blocked` with a question for its parent. Partial work stays in its private directory and cannot be accepted.
+`references` point to useful examples. They grant no write access. `scope` lists writable files or directories. Use `inputs` for exact artifact revisions, such as a reviewed plan. A child returns `completed` or `failed`, with the `decisions` it made on its own and its `findings`. Partial work from a failed run stays in its private directory and cannot be accepted.
+
+A missing `submit_result` call or edits outside the scope go back to the same child first, up to two times. The parent only sees the problem if the child cannot fix it.
+
+### Escalation: only contract changes move up
+
+Every layer applies the same rule. Its contract is its assignment: objective, decisions, constraints, scope and acceptance. For the root, it is your original requirements. A layer decides anything inside its contract and lists those choices under `decisions`. It uses `ask` only when an answer would change its contract, an `escalateIf` condition applies, or the choice is costly to reverse.
+
+`ask` keeps the asking child's session alive while it waits, so no work is lost. The parent sees the question in `await_results` with status `waiting`. It answers with `message`, or forwards a decision it may not make with its own `ask`, then relays the answer.
+
+With three tiers, a worker's question about a helper name stops at its domain lead. A question that would change the public API goes on to the primary lead. Only a question that changes your requirements reaches you, as a dialog that pauses the lead. In `--print` and JSON modes there is no dialog: the lead decides within the original requirements and reports the assumption. A parent that tries to finish twice while ignoring the same question sends the child that fallback answer.
 
 To decline a patch, its parent calls `job` with `{"action":"reject","id":"run-123","reason":"Drops the next page."}`. This keeps the patch and worktree for inspection and prevents future acceptance. A corrected assignment can set `"reassigns":"run-123"`. It starts from the parent's current tree. Restate the corrected decisions, scope and inputs. The previous transcript and changes are never copied automatically.
 
-Publishing a plan or taking a combined diff snapshot returns an immutable reference. To revise it, pass the previous reference to the same action. Earlier reviews keep their original inputs and show a stale dependency. Leads choose when to seek another review. There are no factory-imposed limits on agent count, delegation depth, reassignments, or spending. Each child retries transient provider errors with Pi's default policy and ends its turn by calling `submit_result`. A child that never submits is reminded once, then returns `blocked`. Large batches get a compact digest and remain inspectable. Consumed large tool outputs are shortened for subsequent requests while the full session retains the evidence.
+Publishing a plan or taking a combined diff snapshot returns an immutable reference. To revise it, pass the previous reference to the same action. Earlier reviews keep their original inputs and show a stale dependency. Leads choose when to seek another review. There are no factory-imposed limits on agent count, delegation depth or spending. Children use Pi's default provider retries, so rate limits during wide fan-out are retried before a run fails. Each child ends its turn by calling `submit_result`. Large batches get a compact digest and remain inspectable. Large tool outputs older than the last few turns (three for the lead, eight for children) are shortened in later requests, while the full session retains the evidence.
 
 ## Rebuild and test
 

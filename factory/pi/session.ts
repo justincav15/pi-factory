@@ -1,12 +1,13 @@
 // Bind one selected Pi branch to durable entries, live children, host effects and the terminal.
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type FactoryConfig, workspaceToolNames } from "../core/config.ts";
 import { FACTORY_ENTRY } from "../core/contracts.ts";
 import { Factory } from "../core/factory.ts";
-import { type Profiles, workspaceToolNames } from "../core/profiles.ts";
 import { SessionState } from "../core/state.ts";
 import { continuation } from "../core/views.ts";
 import { childRunner } from "./child-session.ts";
+import { journal } from "./journal.ts";
 import { showFinishedJob } from "./report.ts";
 import { displayStatus } from "./terminal.ts";
 
@@ -14,7 +15,7 @@ export function startSession(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	agentDir: string,
-	profiles: Profiles,
+	config: FactoryConfig,
 	registered: ReadonlySet<string>,
 ) {
 	const directory = join(agentDir, "factory", ctx.sessionManager.getSessionId());
@@ -23,7 +24,7 @@ export function startSession(
 	let renderQueued = false;
 
 	// SessionState calls this only for live writes. Replay cannot enqueue a report.
-	const state = new SessionState(directory, ctx.sessionManager.getBranch(), (change) => {
+	const state = new SessionState(directory, journal(ctx.sessionManager.getBranch()), (change) => {
 		pi.appendEntry(FACTORY_ENTRY, change);
 		if (change.kind === "job") {
 			if (change.value.commit) finishedJobs.add(change.value.id);
@@ -32,14 +33,19 @@ export function startSession(
 		queueStatus();
 	});
 	let restored = Boolean(state.jobs.size || state.runs.size || state.latest.size);
-	const factory = new Factory(state, profiles, ctx.cwd, {
-		execute: childRunner(agentDir, ctx.modelRegistry, ctx.isProjectTrusted(), pi.events),
+	const factory = new Factory(state, config, ctx.cwd, {
+		execute: childRunner(
+			agentDir,
+			ctx.modelRegistry,
+			ctx.isProjectTrusted(),
+			(record) => {
+				pi.appendUsage(record);
+				queueStatus();
+			},
+			pi.events,
+		),
 		verify: (cwd, command, signal) => pi.exec("bash", ["-o", "pipefail", "-c", command], { cwd, signal }),
 		onVerification: (result) => pi.events.emit("factory:verification", result),
-		usage: (record) => {
-			pi.appendUsage(record);
-			queueStatus();
-		},
 	});
 
 	// Pi's default tools must respect the lead profile. Leave other extensions' tools alone.
@@ -60,10 +66,10 @@ export function startSession(
 				display: false,
 			};
 		},
-		flushReports(current: ExtensionContext) {
+		async flushReports(current: ExtensionContext) {
 			for (const id of finishedJobs) {
 				finishedJobs.delete(id);
-				showFinishedJob(pi, current, state, id);
+				await showFinishedJob(pi, current, state, id);
 			}
 		},
 		async close() {

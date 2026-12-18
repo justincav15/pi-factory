@@ -15,10 +15,10 @@ import {
 	type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
+import type { AgentProfile } from "../core/config.ts";
 import { LEAD } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import { allowedWorkspaceTools } from "../core/permissions.ts";
-import type { AgentProfile } from "../core/profiles.ts";
 import { checkWorktreePath, checkWrite } from "../workspace/scope.ts";
 
 export function workspaceTools(getFactory: () => Factory, actor: string, profile: AgentProfile) {
@@ -28,29 +28,29 @@ export function workspaceTools(getFactory: () => Factory, actor: string, profile
 	const defaultCwd = process.cwd();
 
 	// Pi has already resolved @, ~ and relative paths. Check the exact target it is about to write.
-	function writable(absolute: string) {
+	async function writable(absolute: string) {
 		const factory = getFactory();
 		factory.requireCapability(actor, "edit");
 		const scope = actor === LEAD ? undefined : factory.state.run(actor).assignment.scope;
-		checkWrite(factory.workspaceFor(actor, "write"), absolute, scope);
+		checkWrite(await factory.workspaceFor(actor, "write"), absolute, scope);
 		return absolute;
 	}
 	// Parent directories of an in-scope file can lie outside the scope, but never outside the worktree.
-	function directory(absolute: string) {
+	async function directory(absolute: string) {
 		const factory = getFactory();
 		factory.requireCapability(actor, "edit");
-		checkWorktreePath(factory.workspaceFor(actor, "write"), absolute);
+		checkWorktreePath(await factory.workspaceFor(actor, "write"), absolute);
 		return absolute;
 	}
 	const writes: WriteOperations = {
-		writeFile: (path, content) => writeFile(writable(path), content, "utf-8"),
+		writeFile: async (path, content) => writeFile(await writable(path), content, "utf-8"),
 		mkdir: async (dir) => {
-			await mkdir(directory(dir), { recursive: true });
+			await mkdir(await directory(dir), { recursive: true });
 		},
 	};
 	const edits: EditOperations = {
 		readFile: (path) => readFile(path),
-		writeFile: (path, content) => writeFile(writable(path), content, "utf-8"),
+		writeFile: async (path, content) => writeFile(await writable(path), content, "utf-8"),
 		access: (path) => access(path, constants.R_OK | constants.W_OK),
 	};
 
@@ -60,8 +60,7 @@ export function workspaceTools(getFactory: () => Factory, actor: string, profile
 			defineTool({
 				...tool,
 				async execute(callId, params, signal, update, ctx) {
-					const factory = getFactory();
-					const cwd = factory.workspaceFor(actor, mode);
+					const cwd = await getFactory().workspaceFor(actor, mode);
 					return tool.execute(callId, params, signal, update, { ...ctx, cwd });
 				},
 			}),

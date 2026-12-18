@@ -13,10 +13,13 @@ import {
 	SessionManager,
 	SettingsManager,
 	type ToolDefinition,
+	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
-import { agentResult, type Run } from "../core/contracts.ts";
+import { type AgentResult, agentResult, type Run } from "../core/contracts.ts";
 import type { Factory, FactoryHost, RunControl } from "../core/factory.ts";
 import { brief, digest } from "../core/views.ts";
+import * as git from "../workspace/git.ts";
+import { outsideScope } from "../workspace/scope.ts";
 import { assignmentPrompt, childInstructions, projectMessages, type ResultSubmission, resultTool } from "./context.ts";
 import { buildTools } from "./tools.ts";
 
@@ -24,6 +27,7 @@ export function childRunner(
 	agentDir: string,
 	registry: ModelRegistry,
 	trusted: boolean,
+	usage: (record: UsageRecord) => void,
 	events?: EventBus,
 ): FactoryHost["execute"] {
 	let shared: Promise<ModelRuntime> | undefined;
@@ -50,7 +54,7 @@ export function childRunner(
 				},
 			});
 		const sessionManager = SessionManager.create(run.cwd, join(factory.state.directory, "traces", run.id));
-		// Pi's default retry policy absorbs transient provider errors such as rate limits.
+		// Pi's default retries absorb rate limits during wide fan-out before a failure reaches the parent.
 		const settingsManager = SettingsManager.inMemory();
 		const { session, modelFallbackMessage } = await createAgentSession({
 			cwd: run.cwd,
@@ -76,8 +80,9 @@ export function childRunner(
 			control.steer = async (message) => {
 				await session.steer(message);
 			};
+			for (const message of control.steering.splice(0)) await session.steer(message);
 			factory.state.updateRun(run.id, { trace: session.sessionFile });
-			recordUsage(session, factory, run);
+			recordUsage(session, factory, run, usage);
 			return await promptUntilSettled(session, factory, run, control, submission);
 		} finally {
 			control.signal.removeEventListener("abort", abort);
@@ -98,6 +103,10 @@ function resolveModel(runtime: ModelRuntime, registry: ModelRegistry, name: stri
 	return model;
 }
 
+// Questions and results from children are progress and always resolved. Repairs are capped:
+// a missing result or an out-of-scope edit goes back to this child, not to the more expensive parent.
+const repairs = 2;
+
 async function promptUntilSettled(
 	session: AgentSession,
 	factory: Factory,
@@ -106,7 +115,7 @@ async function promptUntilSettled(
 	submission: ResultSubmission,
 ) {
 	let prompt = assignmentPrompt(factory.state, run);
-	let reminded = false;
+	let attempts = 0;
 	for (;;) {
 		control.signal.throwIfAborted();
 		await session.prompt(prompt);
@@ -114,28 +123,42 @@ async function promptUntilSettled(
 		const last = session.messages.findLast((message) => message.role === "assistant");
 		if (last?.stopReason === "error" || last?.stopReason === "aborted")
 			throw new Error(last.errorMessage || last.stopReason);
-		const results = await factory.collect(run.id, { signal: control.signal });
-		// A result submitted before its own children were collected cannot reflect their work.
+		const children = await factory.settle(run.id, control.signal);
+		// A result submitted before its own children were resolved cannot reflect their work.
 		const submitted = submission.take();
-		if (results.length) {
-			prompt = `Uncollected child results. Resolve these, then call submit_result.\n${digest(results)}`;
+		if (children.length) {
+			prompt = `Child questions or uncollected results. Answer waiting children with message or forward with ask, then resolve results and call submit_result.\n${digest(children)}`;
 			continue;
 		}
-		if (submitted) return submitted;
-		if (reminded) {
-			const text = brief(session.getLastAssistantText() ?? "", 1200);
-			return agentResult("blocked", `No result was submitted. Inspect the trace before using: ${text}`);
+		if (submitted) {
+			const problem = await outOfScope(run, submitted);
+			// After the last repair, capturing the candidate rejects remaining out-of-scope changes.
+			if (!problem || attempts >= repairs) return submitted;
+			prompt = problem;
+		} else {
+			if (attempts >= repairs) {
+				const text = brief(session.getLastAssistantText() ?? "", 1200);
+				return agentResult("failed", `No result was submitted. Inspect the trace before using: ${text}`);
+			}
+			prompt = "Finish by calling submit_result with your status, summary, decisions and findings.";
 		}
-		reminded = true;
-		prompt = "Finish by calling submit_result with your status, summary, findings and unresolved questions.";
+		attempts++;
 	}
 }
 
+async function outOfScope(run: Run, result: AgentResult) {
+	if (result.status !== "completed" || !run.base || run.assignment.workspace !== "edit") return;
+	const paths = await git.diffPaths(run.cwd, run.base, await git.workingTree(run.cwd));
+	const outside = outsideScope(run.assignment.scope, paths);
+	if (outside.length)
+		return `Changes outside your scope: ${outside.join(", ")}. Revert them, or ask your parent to widen the scope, then call submit_result again.`;
+}
+
 // Only the root appends usage. Counting a domain lead's descendants again would double-charge them.
-function recordUsage(session: AgentSession, factory: Factory, run: Run) {
+function recordUsage(session: AgentSession, factory: Factory, run: Run, record: (usage: UsageRecord) => void) {
 	function account(usage: Usage, provider: string, model: string) {
 		factory.state.addUsage(run.id, calculateContextTokens(usage), usage.cost.total);
-		factory.host.usage({ kind: "subagent", note: run.id, provider, model, usage });
+		record({ kind: "subagent", note: run.id, provider, model, usage });
 	}
 	session.subscribe((event) => {
 		if (event.type === "message_end" && event.message.role === "assistant")
@@ -146,6 +169,7 @@ function recordUsage(session: AgentSession, factory: Factory, run: Run) {
 }
 
 // Loading the user's extensions here would start another root factory inside every child.
+// In-memory settings keep package resolution from installing anything for a child.
 async function resources(
 	run: Run,
 	agentDir: string,
@@ -165,7 +189,8 @@ async function resources(
 		noThemes: true,
 		extensionFactories: [
 			(api) => {
-				api.on("context", (event) => ({ messages: projectMessages(event.messages) }));
+				// Children are short and bounded. A wide window avoids re-reading files a worker is still editing.
+				api.on("context", (event) => ({ messages: projectMessages(event.messages, 8) }));
 			},
 		],
 		agentsFilesOverride: () => ({ agentsFiles }),

@@ -4,16 +4,17 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { defaultProfiles, loadConfig } from "../core/config.ts";
 import { LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
 import { allowedJobActions, allowedWorkspaceTools, resolveProfile } from "../core/permissions.ts";
-import { defaultProfiles, loadProfiles } from "../core/profiles.ts";
 import { childInstructions, leadPrompt } from "../pi/context.ts";
 import { jobTool } from "../pi/job-tool.ts";
+import { buildTools } from "../pi/tools.ts";
 import { fixture } from "./fixture.ts";
 
-test("profiles inherit from built-ins and reject invalid permissions", (t) => {
-	const { dir } = fixture(t);
+test("profiles inherit from built-ins and reject invalid permissions", async (t) => {
+	const { dir } = await fixture(t);
 	const path = join(dir, "factory.json");
 	writeFileSync(
 		path,
@@ -21,7 +22,8 @@ test("profiles inherit from built-ins and reject invalid permissions", (t) => {
 			profiles: { docs: { extends: "scout", instructions: "Read docs." }, worker: { thinking: "high" } },
 		}),
 	);
-	const profiles = loadProfiles(dir);
+	const { profiles, shared } = loadConfig(dir);
+	assert.deepEqual(shared, ["node_modules"]);
 	assert.equal(profiles.docs.model, defaultProfiles.scout.model);
 	assert.equal(profiles.worker.thinking, "high");
 	profiles.docs.tools.length = 0;
@@ -29,13 +31,17 @@ test("profiles inherit from built-ins and reject invalid permissions", (t) => {
 	assert.ok(defaultProfiles.scout.tools.includes("read"));
 	assert.ok(defaultProfiles.worker.capabilities.includes("edit"));
 	writeFileSync(path, JSON.stringify({ profiles: { docs: { extends: ["scout"] } } }));
-	assert.throws(() => loadProfiles(dir), /extends/);
-	writeFileSync(path, JSON.stringify({ profiles: { worker: { capabilities: ["fire"] } } }));
-	assert.throws(() => loadProfiles(dir), /Invalid/);
+	assert.throws(() => loadConfig(dir), /extends/);
+	writeFileSync(path, JSON.stringify({ profiles: { worker: { capabilities: ["integrate"] } } }));
+	assert.throws(() => loadConfig(dir), /Invalid/);
+	writeFileSync(path, JSON.stringify({ shared: ["../outside"] }));
+	assert.throws(() => loadConfig(dir), /repository-relative/);
+	writeFileSync(path, JSON.stringify({ sharde: [] }));
+	assert.throws(() => loadConfig(dir), /Unknown field/);
 });
 
 test("the released catalog contains all default models", async (t) => {
-	const { dir } = fixture(t);
+	const { dir } = await fixture(t);
 	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
 	for (const profile of Object.values(defaultProfiles)) {
 		const [provider, model] = profile.model.split("/");
@@ -43,14 +49,14 @@ test("the released catalog contains all default models", async (t) => {
 	}
 });
 
-test("the example installed by setup specifies the same models and thinking levels as the defaults", (t) => {
-	const { dir } = fixture(t);
+test("the example installed by setup specifies the same models and thinking levels as the defaults", async (t) => {
+	const { dir } = await fixture(t);
 	const example = readFileSync(join(import.meta.dirname, "../factory.example.json"), "utf8");
 	writeFileSync(join(dir, "factory.json"), example);
-	assert.deepEqual(loadProfiles(dir), defaultProfiles);
+	assert.deepEqual(loadConfig(dir).profiles, defaultProfiles);
 });
 
-test("a domain lead can manage its own changes but only the root can own a branch", () => {
+test("a domain lead can manage its own changes but only the root can own a branch", async () => {
 	const domain = defaultProfiles.domainLead;
 	assert.deepEqual(allowedJobActions("run-1", domain), ["publish", "snapshot", "accept", "reject", "verify"]);
 	assert.deepEqual(allowedJobActions("run-1", defaultProfiles.lead), allowedJobActions("run-1", domain));
@@ -61,10 +67,10 @@ test("a domain lead can manage its own changes but only the root can own a branc
 	assert.ok(profile.capabilities.includes("delegate"));
 });
 
-test("a one-off model selection validates before launch and leaves profile defaults intact", (t) => {
-	const { factory, profiles } = fixture(t);
+test("a one-off model selection validates before launch and leaves profile defaults intact", async (t) => {
+	const { factory, profiles } = await fixture(t);
 	const scout = { profile: "scout", objective: "Inspect" };
-	assert.throws(() => factory.delegate(LEAD, { ...scout, model: "unknown" }), /provider\/model/);
+	await assert.rejects(async () => factory.delegate(LEAD, { ...scout, model: "unknown" }), /provider\/model/);
 	assert.equal(factory.state.runs.size, 0);
 	const { profile } = resolveProfile(profiles, { ...scout, model: "other/vendor/model", thinking: "high" });
 	assert.equal(profile.model, "other/vendor/model");
@@ -72,37 +78,35 @@ test("a one-off model selection validates before launch and leaves profile defau
 	assert.deepEqual(profiles.scout, defaultProfiles.scout);
 });
 
-test("a snapshot reviewer can verify, a read-only reviewer cannot run commands", () => {
+test("a snapshot reviewer can verify, a read-only reviewer cannot run commands", async () => {
 	const assignment = { profile: "reviewer", objective: "Review" };
 	const reader = resolveProfile(defaultProfiles, assignment).profile;
 	const reviewer = resolveProfile(defaultProfiles, { ...assignment, workspace: "snapshot" }).profile;
-	assert.deepEqual(allowedJobActions("run-1", reader), []);
+	assert.deepEqual(allowedJobActions("run-1", reader), ["publish"]);
 	assert.ok(!allowedWorkspaceTools(reader).includes("bash"));
-	assert.deepEqual(allowedJobActions("run-2", reviewer), ["verify"]);
+	assert.deepEqual(allowedJobActions("run-2", reviewer), ["publish", "verify"]);
 	assert.ok(allowedWorkspaceTools(reviewer).includes("bash"));
 	assert.ok(!allowedWorkspaceTools(reviewer).includes("write"));
 });
 
-test("the worker's job schema exposes only verification and the core enforces the same limits", async (t) => {
-	const { factory } = fixture(t);
-	jobs.create(factory, { objective: "Check permissions" });
-	const id = factory.delegate(LEAD, { profile: "worker", objective: "code.txt" });
+test("a worker can publish, snapshot and verify but cannot select or integrate jobs", async (t) => {
+	const { factory } = await fixture(t);
+	await jobs.create(factory, { objective: "Check permissions" });
+	const id = await factory.delegate(LEAD, { profile: "worker", objective: "code.txt" });
 	const actions = allowedJobActions(id, factory.state.run(id).profile);
 	const tool = jobTool(() => factory, id, actions);
-	assert.deepEqual(tool.parameters.properties.action.enum, ["verify"]);
-	assert.deepEqual(Object.keys(tool.parameters.properties), ["action", "command"]);
-	assert.throws(() => jobs.select(factory, id), /leave is unavailable/);
-	assert.throws(() => jobs.select(factory, id, "unknown"), /select is unavailable/);
-	assert.throws(() => jobs.snapshot(factory, id), /snapshot is unavailable/);
-	assert.throws(() => jobs.accept(factory, id, "another"), /accept is unavailable/);
+	assert.deepEqual(tool.parameters.properties.action.enum, ["publish", "snapshot", "verify"]);
+	assert.ok(!Object.keys(tool.parameters.properties).some((field) => field === "id" || field === "ids"));
+	assert.throws(() => jobs.select(factory, id), /select is unavailable/);
+	await assert.rejects(async () => jobs.accept(factory, id, "another"), /accept is unavailable/);
 	assert.throws(() => jobs.reject(factory, id, "another", "Reason"), /reject is unavailable/);
 	await factory.collect(LEAD);
 	await assert.rejects(jobs.verify(factory, id, "true"), /Assignment stopped/);
 });
 
 test("planning instructions respect read-only and non-delegating profiles", async (t) => {
-	const { factory, profiles } = fixture(t);
-	const id = factory.delegate(LEAD, { profile: "domainLead", workspace: "read", objective: "Plan only" });
+	const { factory, profiles } = await fixture(t);
+	const id = await factory.delegate(LEAD, { profile: "domainLead", workspace: "read", objective: "Plan only" });
 	const instructions = childInstructions(factory.state.run(id), profiles);
 	assert.match(instructions, /publish a plan/);
 	assert.doesNotMatch(instructions, /accept or reject direct patches/);
@@ -112,4 +116,16 @@ test("planning instructions respect read-only and non-delegating profiles", asyn
 	const prompt = leadPrompt(profiles);
 	assert.doesNotMatch(prompt, /job create|job verify|job finish|await_results/);
 	assert.match(prompt, /Use inspect/);
+});
+
+test("every role can ask its parent, and only delegating roles can answer", async (t) => {
+	const { factory, profiles } = await fixture(t);
+	for (const [name, profile] of Object.entries(profiles)) {
+		const names = buildTools(() => factory, name === "lead" ? LEAD : "run-1", profile).map((tool) => tool.name);
+		assert.ok(names.includes("ask"), name);
+		assert.equal(names.includes("message"), profile.capabilities.includes("delegate"), name);
+	}
+	assert.match(leadPrompt(profiles), /original requirements/);
+	assert.doesNotMatch(leadPrompt(profiles), /blocked/);
+	await assert.rejects(factory.ask(LEAD, { question: "Root?" }), /user/);
 });

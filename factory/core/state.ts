@@ -2,25 +2,22 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { calculateContextTokens, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
 	type Artifact,
 	type ArtifactRef,
 	agentResult,
 	artifactRef,
 	type Change,
-	FACTORY_ENTRY,
 	type Job,
 	LEAD,
 	newId,
 	type Run,
 } from "./contracts.ts";
 
-/** The custom entry name versions Pi's otherwise untyped payload. */
-export function factoryChange(entry: SessionEntry): Change | undefined {
-	if (entry.type === "custom" && entry.customType === FACTORY_ENTRY) return entry.data as Change;
-	return undefined;
-}
+/** Recorded history in order: a state change, or the usage of one child inference. The host stores both. */
+export type JournalEntry =
+	| { kind: "change"; change: Change }
+	| { kind: "usage"; run: string; tokens: number; cost: number };
 
 export interface ArtifactDraft {
 	owner: string;
@@ -38,7 +35,16 @@ export interface ArtifactDraft {
 type RunUpdate = Partial<
 	Pick<
 		Run,
-		"trace" | "check" | "result" | "candidate" | "ended" | "delivered" | "pending" | "integrated" | "rejection"
+		| "trace"
+		| "check"
+		| "result"
+		| "candidate"
+		| "ended"
+		| "delivered"
+		| "pending"
+		| "integrated"
+		| "rejection"
+		| "questions"
 	>
 >;
 
@@ -60,24 +66,24 @@ export class SessionState {
 	private readonly childIds = new Map<string, string[]>();
 	private readonly ownedRefs = new Map<string, ArtifactRef[]>();
 
-	constructor(directory: string, entries: SessionEntry[], append: (change: Change) => void) {
+	constructor(directory: string, entries: JournalEntry[], append: (change: Change) => void) {
 		this.directory = directory;
 		this.append = append;
 		this.restore(entries);
 	}
 
-	private restore(entries: SessionEntry[]) {
+	private restore(entries: JournalEntry[]) {
 		// Usage is persisted per inference. A crash may precede the final run record.
 		const usage = new Map<string, { tokens: number; cost: number }>();
 		for (const entry of entries) {
-			if (entry.type === "usage" && entry.kind === "subagent" && entry.note) {
-				const total = usage.get(entry.note) ?? { tokens: 0, cost: 0 };
-				total.tokens += calculateContextTokens(entry.usage);
-				total.cost += entry.usage.cost.total;
-				usage.set(entry.note, total);
+			if (entry.kind === "change") {
+				this.reduce(structuredClone(entry.change));
+				continue;
 			}
-			const change = factoryChange(entry);
-			if (change) this.reduce(structuredClone(change));
+			const total = usage.get(entry.run) ?? { tokens: 0, cost: 0 };
+			total.tokens += entry.tokens;
+			total.cost += entry.cost;
+			usage.set(entry.run, total);
 		}
 		for (const run of this.runs.values()) {
 			if (run.result) continue;

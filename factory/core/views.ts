@@ -1,6 +1,6 @@
 // Compact model-facing views. Nothing in this file changes recorded evidence.
 import { readFileSync } from "node:fs";
-import { artifactRef, LEAD, type Run } from "./contracts.ts";
+import { artifactRef, LEAD, openQuestion, type Run } from "./contracts.ts";
 import type { SessionState } from "./state.ts";
 
 export type RunSummary = ReturnType<typeof summarizeRun>;
@@ -21,8 +21,7 @@ export function digest(results: RunSummary[]) {
 			result.verification?.passed === false ||
 			result.rejection ||
 			result.stale.length ||
-			result.findings?.length ||
-			result.unresolvedQuestions?.length,
+			result.findings?.length,
 	);
 	return JSON.stringify({
 		counts,
@@ -30,18 +29,20 @@ export function digest(results: RunSummary[]) {
 		examples: attention.slice(0, 8).map((result) => ({
 			id: result.id,
 			status: result.status,
+			question: result.question,
 			summary: result.summary,
 			finding: result.findings?.[0],
 			rejection: result.rejection,
 			verification: result.verification,
-			question: result.unresolvedQuestions?.[0],
 			stale: result.stale.length || undefined,
 		})),
 		more: "Use inspect with offset to page through the full inventory, then inspect individual IDs.",
 	});
 }
 
+/** A waiting run is live and blocked on its open question until its parent answers with message. */
 export function summarizeRun(state: SessionState, run: Run) {
+	const question = openQuestion(run);
 	return {
 		id: run.id,
 		parent: run.parent,
@@ -49,11 +50,12 @@ export function summarizeRun(state: SessionState, run: Run) {
 		profile: run.assignment.profile,
 		model: run.profile.model,
 		objective: brief(run.assignment.objective, 140),
-		status: run.result?.status ?? "running",
+		status: run.result?.status ?? (question ? "waiting" : "running"),
+		question,
 		summary: brief(run.result?.summary ?? ""),
 		artifacts: run.result?.artifacts,
+		decisions: run.result?.decisions.slice(0, 5).map((item) => brief(item, 240)),
 		findings: run.result?.findings.slice(0, 3).map((item) => brief(item, 240)),
-		unresolvedQuestions: run.result?.unresolvedQuestions.slice(0, 3).map((item) => brief(item, 240)),
 		changed: run.candidate?.paths.slice(0, 12),
 		changedCount: run.candidate?.paths.length,
 		integrated: run.integrated,
@@ -123,6 +125,9 @@ export function continuation(state: SessionState) {
 		jobCount: state.jobs.size,
 		activeCount: live.length,
 		agents: live.slice(-16).map((run) => [run.id, run.assignment.profile, run.result?.status ?? "running"]),
+		questions: live
+			.filter((run) => run.parent === LEAD && openQuestion(run))
+			.map((run) => [run.id, brief(openQuestion(run)?.question ?? "", 200)]),
 		planCount: plans.length,
 		plans: plans.slice(-8).map(artifactRef),
 	});

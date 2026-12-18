@@ -1,8 +1,8 @@
 // Pi owns the event loop. A new session or branch gets a fresh Factory and its own report queue.
 import { resolve } from "node:path";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { loadConfig } from "./core/config.ts";
 import { LEAD } from "./core/contracts.ts";
-import { loadProfiles } from "./core/profiles.ts";
 import { continuation, digest } from "./core/views.ts";
 import { leadPrompt, projectMessages } from "./pi/context.ts";
 import { startSession } from "./pi/session.ts";
@@ -11,7 +11,8 @@ import { buildTools } from "./pi/tools.ts";
 
 export default function factoryExtension(pi: ExtensionAPI) {
 	const agentDir = resolve(getAgentDir());
-	const profiles = loadProfiles(agentDir);
+	const config = loadConfig(agentDir);
+	const { profiles } = config;
 	let session: ReturnType<typeof startSession>;
 
 	// Pi registers tools once. Resolve the current branch when a tool is actually called.
@@ -22,7 +23,7 @@ export default function factoryExtension(pi: ExtensionAPI) {
 	registerCommands(pi, agentDir, getFactory);
 
 	pi.on("session_start", (_event, ctx) => {
-		session = startSession(pi, ctx, agentDir, profiles, registered);
+		session = startSession(pi, ctx, agentDir, config, registered);
 	});
 	pi.on("session_shutdown", async () => {
 		await session?.close();
@@ -38,14 +39,15 @@ export default function factoryExtension(pi: ExtensionAPI) {
 	});
 	pi.on("session_tree", async (_event, ctx) => {
 		await session.close();
-		session = startSession(pi, ctx, agentDir, profiles, registered);
+		session = startSession(pi, ctx, agentDir, config, registered);
 	});
 
 	pi.on("before_agent_start", (event) => ({
 		systemPrompt: `${event.systemPrompt}\n\n${leadPrompt(profiles)}`,
 		message: session.takeRestoredState(),
 	}));
-	pi.on("context", (event) => ({ messages: projectMessages(event.messages) }));
+	// The lead is the most expensive context. Keep only its last few turns of large output in full.
+	pi.on("context", (event) => ({ messages: projectMessages(event.messages, 3) }));
 	pi.on("session_compact", () => {
 		pi.sendMessage({
 			customType: "factory.state",
@@ -59,7 +61,7 @@ export default function factoryExtension(pi: ExtensionAPI) {
 			await session.factory.cancelChildren(LEAD);
 			return;
 		}
-		const results = await session.factory.collect(LEAD, { signal: ctx.signal });
+		const results = await session.factory.settle(LEAD, ctx.signal);
 		if (!results.length) return;
 		return {
 			entries: [
@@ -68,7 +70,7 @@ export default function factoryExtension(pi: ExtensionAPI) {
 					type: "custom_message",
 					customType: "factory.results",
 					display: false,
-					content: `Uncollected results. Resolve before finishing.\n${digest(results)}`,
+					content: `Child questions or uncollected results. Answer waiting children with message, forward with ask, then resolve results before finishing.\n${digest(results)}`,
 				},
 			],
 			continue: true,
