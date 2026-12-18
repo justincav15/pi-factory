@@ -58,6 +58,8 @@ function readMessages(entries: SessionEntry[], session: string) {
 	const commands = new Map<string, string>();
 	const questions: string[] = [];
 	const responses: string[] = [];
+	// Pi keeps a retried attempt in the branch behind a context edit. Only a failed final reply voids the turn.
+	let failed = false;
 	for (const entry of entries) {
 		if (entry.type !== "message") continue;
 		const msg = entry.message;
@@ -69,11 +71,12 @@ function readMessages(entries: SessionEntry[], session: string) {
 							.filter((b) => b.type === "text")
 							.map((b) => b.text)
 							.join("\n");
-			questions.push(redact(text).slice(0, 1500));
+			questions.push(excerpt(text));
 		} else if (msg.role === "assistant") {
-			if (msg.stopReason === "error" || msg.stopReason === "aborted") return;
+			failed = msg.stopReason === "error" || msg.stopReason === "aborted";
+			if (failed) continue;
 			for (const block of msg.content) {
-				if (block.type === "text") responses.push(redact(block.text).slice(0, 1500));
+				if (block.type === "text") responses.push(excerpt(block.text));
 				if (block.type === "toolCall" && block.name === "bash") {
 					const command = block.arguments.command;
 					if (typeof command === "string" && testCommand(command)) commands.set(block.id, command);
@@ -84,8 +87,13 @@ function readMessages(entries: SessionEntry[], session: string) {
 			if (command) checks.push({ command, attempt: session, passed: !msg.isError });
 		}
 	}
-	if (!questions.length) return;
+	if (!questions.length || failed) return;
 	return { questions, responses, checks };
+}
+
+// Bound the redaction input as well as the stored excerpt. Pasted blobs can be very large.
+function excerpt(text: string) {
+	return redact(text.slice(0, 4000)).slice(0, 1500);
 }
 
 function safeToStore(command: string) {

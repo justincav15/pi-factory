@@ -19,11 +19,9 @@ export function decide(input: Evidence): Document[] {
 		if (next) updates.set(next.id, next);
 	}
 
-	// Suspend procedures and pass records contradicted by a turn's final outcome.
-	// A failure followed by a pass in the same turn is ordinary development.
-	const failures = input.batch.flatMap((episode) =>
-		unresolvedFailures(episode).map((command) => ({ episode, command })),
-	);
+	// Suspend procedures and pass records contradicted by the batch's final outcome.
+	// A failure followed by a pass, in the same turn or a later one, is ordinary development.
+	const failures = unresolvedFailures(input.batch);
 	for (const doc of new Map([...prior, ...updates]).values()) {
 		if (doc.approved || doc.status !== "published" || (doc.knowledge.kind !== "skill" && doc.basis !== "check"))
 			continue;
@@ -83,10 +81,11 @@ function applyProposal(change: Change, previous: Document | undefined, input: Ev
 	};
 }
 
-function unresolvedFailures(episode: Episode) {
-	const last = new Map<string, boolean>();
-	for (const check of episode.checks) last.set(check.command, check.passed);
-	return [...last].filter(([, passed]) => !passed).map(([command]) => command);
+function unresolvedFailures(batch: Episode[]) {
+	const last = new Map<string, Episode | undefined>();
+	for (const episode of batch.toSorted((a, b) => a.timestamp - b.timestamp))
+		for (const check of episode.checks) last.set(check.command, check.passed ? undefined : episode);
+	return [...last].flatMap(([command, episode]) => (episode ? [{ episode, command }] : []));
 }
 
 function reliesOn(doc: Document, command: string) {

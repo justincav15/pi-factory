@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { edit } from "../src/administration.ts";
 import { saveSettings } from "../src/config.ts";
-import type { Episode } from "../src/domain.ts";
+import type { Document, Episode } from "../src/domain.ts";
 import { runDream } from "../src/dreaming/coordinator.ts";
 import { curation } from "../src/dreaming/prompts.ts";
 import type { DreamModel } from "../src/host.ts";
@@ -525,4 +525,38 @@ test("an unresolved failure suspends an automatically recalled check fact", asyn
 	await dream(answer([]));
 	assert.equal(core(), "");
 	assert.equal(store.current(project, "suite")?.status, "review");
+});
+
+test("a failure fixed in a later turn of the same batch suspends nothing", async (t) => {
+	const { store, episode, dream, core } = fixture(t);
+	episode("red", [false]);
+	const green = episode("green", [true]);
+	await dream(async (_model, prompt) =>
+		response(prompt === curation ? { essentials: ["suite"] } : { changes: [topic(green.id)] }),
+	);
+	assert.equal(store.current(project, "suite")?.status, "published");
+	assert.match(core(), /Passed check/);
+});
+
+test("primary memory shows every fact of an essential topic, or points to the rest", () => {
+	const doc: Document = {
+		id: "staging",
+		scope: project,
+		revision: 1,
+		summary: "Staging",
+		basis: "user",
+		knowledge: { kind: "topic", facts: ["Staging uses west.", "Deploys need approval."] },
+		status: "published",
+		evidence: [],
+		approved: false,
+		updated: 0,
+	};
+	const primary = { docs: [doc], essentials: ["staging"] };
+	const full = renderPrimary(primary, 512);
+	assert.match(full, /Staging uses west\.[\s\S]*Deploys need approval\./);
+	assert.doesNotMatch(full, /More available/);
+	const tight = renderPrimary(primary, 50);
+	assert.match(tight, /Staging uses west/);
+	assert.doesNotMatch(tight, /Deploys/);
+	assert.match(tight, /More available/);
 });

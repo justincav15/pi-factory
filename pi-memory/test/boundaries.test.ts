@@ -12,6 +12,7 @@ import { projectKey } from "../src/config.ts";
 import { timerName, units } from "../src/pi/scheduler.ts";
 import { type Lookup, memoryTools } from "../src/pi/tools.ts";
 import { primaryText } from "../src/recall.ts";
+import { redact } from "../src/redaction.ts";
 import { renderPrimary } from "../src/render.ts";
 import { Repository } from "../src/storage/repository.ts";
 import { localHost } from "./fixture.ts";
@@ -64,7 +65,7 @@ test("only new turns are captured. Hidden messages, thinking, raw tool output an
 				...fauxAssistantMessage("done"),
 				content: [
 					{ type: "thinking", thinking: "hidden thinking" },
-					{ type: "text", text: "done. Bearer confidential" },
+					{ type: "text", text: "done. Bearer confidential0123456789" },
 				],
 			},
 		},
@@ -80,6 +81,45 @@ test("only new turns are captured. Hidden messages, thinking, raw tool output an
 		/pre-activation|long raw output|abcdefghi|memory echo|hidden thinking|confidential/,
 	);
 	assert.equal(prepareEpisode({ ...turn, start: "missing" }, entries, "chat", "file", "cwd"), undefined);
+});
+
+test("a retried provider failure keeps the turn. A failed final reply drops it", () => {
+	const message = (
+		id: string,
+		parentId: string | null,
+		value: Extract<SessionEntry, { type: "message" }>["message"],
+	) => ({ type: "message", id, parentId, timestamp: "", message: value }) as SessionEntry;
+	const user = message("a", null, { role: "user", content: "Deploy staging", timestamp: 0 });
+	const failed = message("b", "a", { ...fauxAssistantMessage(""), stopReason: "error", errorMessage: "529" });
+	const reply = message("c", "b", fauxAssistantMessage("Deployed."));
+	const turn = { start: null, checks: [], used: new Set<string>() };
+	assert.match(prepareEpisode(turn, [user, failed, reply], "chat", "file", "cwd")?.text ?? "", /Deployed/);
+	assert.equal(prepareEpisode(turn, [user, reply, failed], "chat", "file", "cwd"), undefined);
+});
+
+test("redaction removes common credential formats and leaves ordinary prose", () => {
+	for (const prose of [
+		"use basic auth for staging",
+		"Bearer tokens expire after 5 minutes",
+		"max_tokens: 4096",
+		"the tokenizer: bpe",
+		"npm_config_registry=https://registry.example",
+	])
+		assert.equal(redact(prose), prose);
+	for (const secret of [
+		"AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG",
+		"DB_PASSWORD_PROD=hunter2",
+		"sk_live_abcdefghijklmnop1234",
+		"ghs_abcdefghijklmnopqrstu",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N",
+		"postgres://user:pw@host/db",
+		"curl --password hunter2",
+		"Authorization: Basic dXNlcjpwYXNzd29yZDE=",
+	])
+		assert.match(redact(secret), /\[redacted\]/, secret);
+	const started = performance.now();
+	redact("ab-".repeat(80000));
+	assert.ok(performance.now() - started < 1000);
 });
 
 test("the budget is enforced without duplicating essentials. The full directory stays searchable", (t) => {

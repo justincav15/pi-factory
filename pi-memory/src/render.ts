@@ -46,7 +46,10 @@ export function renderPrimary({ docs, essentials }: Primary, budget: number, chi
 	for (const id of essentials) {
 		const doc = items.get(id);
 		if (!doc || !primaryEligible(doc) || doc.knowledge.kind !== "topic") continue;
-		if (add(`- [${source(doc)}] ${id} — ${doc.knowledge.facts[0]}`)) items.delete(id);
+		const [first, ...rest] = doc.knowledge.facts;
+		if (!add(`- [${source(doc)}] ${id} — ${first}`)) continue;
+		// A topic that does not fit whole keeps the lookup hint.
+		if (rest.every((fact) => add(`  - ${fact}`))) items.delete(id);
 	}
 	if (child) {
 		for (const [id, doc] of items) {
