@@ -171,17 +171,15 @@ test("curation retires at most eight stale documents, never fresh or manual ones
 	const { store, episode, dream } = fixture(t);
 	const ids = Array.from({ length: 10 }, (_, i) => `old-${i}`);
 	const seed = episode("seed");
-	await assert.rejects(
-		dream(async (_model, prompt) =>
-			response(
-				prompt === curation
-					? { essentials: [], retire: ids }
-					: { changes: ids.map((id) => ({ ...topic(seed.id), id })) },
-			),
+	// An oversized retirement list retires nothing, but the batch's proposals still publish.
+	const result = await dream(async (_model, prompt) =>
+		response(
+			prompt === curation
+				? { essentials: [], retire: ids }
+				: { changes: ids.map((id) => ({ ...topic(seed.id), id })) },
 		),
-		/retirement/,
 	);
-	await dream(answer(ids.map((id) => ({ ...topic(seed.id), id }))));
+	assert.match(result, /retirement list longer than 8/);
 	assert.ok(ids.every((id) => store.current(project, id)?.status === "published"));
 	edit(store, project, "remember", "manual", "Keep this.");
 	const next = episode("next", [true], ["old-9@1"]);
@@ -199,16 +197,14 @@ test("curation retires at most eight stale documents, never fresh or manual ones
 	assert.equal(store.current(project, "manual")?.status, "published");
 	assert.deepEqual(store.essentials(project), ["manual", "old-9"]);
 	episode("later");
-	await assert.rejects(
-		dream(async (_model, prompt) =>
-			response(
-				prompt === curation
-					? { essentials: [], retire: ids.slice(7).concat(["fresh", "x", "y", "z", "w", "v"]) }
-					: { changes: [] },
-			),
+	await dream(async (_model, prompt) =>
+		response(
+			prompt === curation
+				? { essentials: [], retire: ids.slice(7).concat(["fresh", "x", "y", "z", "w", "v"]) }
+				: { changes: [] },
 		),
-		/retirement/,
 	);
+	assert.ok(ids.slice(7).every((id) => store.current(project, id)?.status === "published"));
 });
 
 test("a run skips revoked access and drains the whole backlog without inspecting new arrivals", async (t) => {
@@ -236,9 +232,10 @@ test("invalid primary output, network failure, expired leases and retry are atom
 	const { home, store, episode, dream, core } = fixture(t);
 	const ep = episode("one");
 	const first = response({ changes: [topic(ep.id)] });
+	const forged = response({ changes: [{ ...topic(ep.id), knowledge: { kind: "topic", facts: ["Invented"] } }] });
 	await assert.rejects(
-		dream(async (_model, prompt) => (prompt === curation ? response({ essentials: ["invented"] }) : first)),
-		/unpublished/,
+		dream(async (_model, prompt) => (prompt === curation ? response({ essentials: [] }) : forged)),
+		/Unsubstantiated/,
 	);
 	assert.equal(store.current(project, "suite"), undefined);
 	await assert.rejects(
@@ -589,4 +586,19 @@ test("function words never match unrelated documents", (t) => {
 	edit(store, project, "remember", "staging", "Staging uses the west cluster.");
 	assert.deepEqual(store.search({ project }, "fix the login bug in src to handle expiry", "project"), []);
 	assert.deepEqual(store.search({ project }, "which cluster does staging use"), ["staging"]);
+});
+
+test("one invalid proposal or unusable curation never discards the rest of a batch", async (t) => {
+	const { store, episode, dream } = fixture(t);
+	const ep = episode("mixed");
+	const forged = { ...topic(ep.id), id: "forged", basis: "user", knowledge: { kind: "topic", facts: ["Invented."] } };
+	const result = await dream(async (_model, prompt) =>
+		prompt === curation
+			? { text: "no JSON here", tokens: 1, cost: 0 }
+			: response({ changes: [forged, topic(ep.id)] }),
+	);
+	assert.match(result, /Ignored 2 invalid proposals/);
+	assert.equal(store.current(project, "suite")?.status, "published");
+	assert.equal(store.current(project, "forged"), undefined);
+	assert.equal(store.queue.status(project).pending, 0);
 });

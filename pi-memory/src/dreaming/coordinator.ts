@@ -84,22 +84,20 @@ async function refineBatch(store: Repository, claim: Claim, batch: Episode[], op
 	try {
 		const current = store.list(project);
 		const proposals = await proposeChanges(current, batch, ask);
-		const changes = proposals.filter((change) => !store.forgotten(project, change.id));
+		const changes = proposals.changes.filter((change) => !store.forgotten(project, change.id));
 		const updates = decide({ project, current, changes, batch, now: now() });
 		const docs = [...new Map([...current, ...updates].map((doc) => [doc.id, doc])).values()];
 		const fresh = new Set(updates.map((doc) => doc.id));
-		const { essentials, retire } = await curate(
-			docs,
-			fresh,
-			store.essentials(project),
-			store.reads(project),
-			now(),
-			ask,
-		);
+		const {
+			essentials,
+			retire,
+			rejected = [],
+		} = await curate(docs, fresh, store.essentials(project), store.reads(project), now(), ask);
 		const retired = docs
 			.filter((doc) => retire.includes(doc.id))
 			.map((doc) => ({ ...doc, revision: doc.revision + 1, status: "retired" as const, updated: now() }));
-		const message = `Processed ${batch.length} episodes, ${updates.length} revisions, ${retired.length} retired, ${usage.tokens} tokens.`;
+		const dropped = proposals.rejected.length + rejected.length;
+		const message = `Processed ${batch.length} episodes, ${updates.length} revisions, ${retired.length} retired, ${usage.tokens} tokens.${dropped ? ` Ignored ${dropped} invalid proposals: ${[...proposals.rejected, ...rejected].join(" ")}` : ""}`;
 		store.write(() => {
 			assertFresh();
 			for (const doc of [...updates, ...retired]) store.save(doc);

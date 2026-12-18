@@ -1,7 +1,7 @@
 // Shape exactly what each model call can see. Validate each response before it reaches publication.
 import { type Document, type Episode, primaryEligible } from "../domain.ts";
 import { consolidate, curation } from "./prompts.ts";
-import { type Curation, parseChanges, parseCuration } from "./validation.ts";
+import { type Curation, InvalidDream, parseChanges, parseCuration } from "./validation.ts";
 
 type Ask = (prompt: string, input: unknown) => Promise<string>;
 
@@ -86,11 +86,23 @@ export async function curate(
 		})),
 	});
 	const topics = new Set(automatic.filter((doc) => doc.knowledge.kind === "topic").map((doc) => doc.id));
-	const { essentials, retire } = parseCuration(response, topics, new Set(automatic.map((doc) => doc.id)));
+	let curated: Curation;
+	try {
+		curated = parseCuration(response, topics, new Set(automatic.map((doc) => doc.id)));
+	} catch (error) {
+		if (!(error instanceof InvalidDream)) throw error;
+		// Unusable curation must not discard the batch's proposals. Keep the current selection and retire nothing.
+		curated = { essentials: previous.filter((id) => topics.has(id)), retire: [], rejected: [error.message] };
+	}
+	const { essentials, retire } = curated;
 	// Knowledge learned in this batch has not been tried yet. A later dream can still retire it.
 	const eligible = new Map(automatic.filter(primaryEligible).map((doc) => [doc.id, doc.basis]));
 	const selected = essentials
 		.filter((id) => eligible.has(id))
 		.sort((a, b) => Number(eligible.get(b) === "user") - Number(eligible.get(a) === "user"));
-	return { essentials: [...pinned, ...selected], retire: retire.filter((id) => !fresh.has(id)) };
+	return {
+		essentials: [...pinned, ...selected],
+		retire: retire.filter((id) => !fresh.has(id)),
+		rejected: curated.rejected,
+	};
 }

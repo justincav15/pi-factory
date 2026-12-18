@@ -103,47 +103,86 @@ function attribution(data: Record<string, unknown>, value: Knowledge, sources: E
 	};
 }
 
-export function parseChanges(text: string, batch: Episode[]): Change[] {
+export interface Proposals {
+	changes: Change[];
+	// Reasons for individual changes that failed validation and were dropped.
+	rejected: string[];
+}
+
+/** Drop invalid changes individually. Only a response with nothing usable counts as an invalid dream. */
+export function parseChanges(text: string, batch: Episode[]): Proposals {
 	const allowed = new Set(batch.map((ep) => ep.id));
 	const { changes } = parse(text);
-	if (!Array.isArray(changes) || changes.length > 12) throw new InvalidDream("Expected at most 12 changes.");
+	if (!Array.isArray(changes)) throw new InvalidDream("Expected at most 12 changes.");
 	const seen = new Set<string>();
-	return changes.map((item) => {
-		const data = object(item);
-		const id = line(data.id, 64);
-		if (!validId(id) || seen.has(id)) throw new InvalidDream("Invalid or duplicate memory ID.");
-		seen.add(id);
-		const evidence = [...new Set(lines(data.evidence, 12))];
-		if (evidence.some((source) => !allowed.has(source)))
-			throw new InvalidDream("The proposal cites evidence outside this batch.");
-		const op = data.op;
-		if (op === "review" || op === "retire") return { op, id, evidence };
-		if (op !== "upsert") throw new InvalidDream("Unknown dream operation.");
-		const value = knowledge(data.knowledge);
-		const origin = attribution(
-			data,
-			value,
-			batch.filter((ep) => evidence.includes(ep.id)),
-		);
-		return { op, id, evidence, summary: line(data.summary, 150), knowledge: value, ...origin };
-	});
+	const valid: Change[] = [];
+	const rejected = changes.length > 12 ? [`Ignored ${changes.length - 12} changes beyond the limit of 12.`] : [];
+	for (const item of changes.slice(0, 12)) {
+		try {
+			const change = parseChange(item, batch, allowed, seen);
+			seen.add(change.id);
+			valid.push(change);
+		} catch (error) {
+			if (!(error instanceof InvalidDream)) throw error;
+			rejected.push(error.message);
+		}
+	}
+	if (rejected.length && !valid.length) throw new InvalidDream(rejected[0]);
+	return { changes: valid, rejected };
+}
+
+function parseChange(item: unknown, batch: Episode[], allowed: Set<string>, seen: Set<string>): Change {
+	const data = object(item);
+	const id = line(data.id, 64);
+	if (!validId(id) || seen.has(id)) throw new InvalidDream("Invalid or duplicate memory ID.");
+	const evidence = [...new Set(lines(data.evidence, 12))];
+	if (evidence.some((source) => !allowed.has(source)))
+		throw new InvalidDream("The proposal cites evidence outside this batch.");
+	const op = data.op;
+	if (op === "review" || op === "retire") return { op, id, evidence };
+	if (op !== "upsert") throw new InvalidDream("Unknown dream operation.");
+	const value = knowledge(data.knowledge);
+	const origin = attribution(
+		data,
+		value,
+		batch.filter((ep) => evidence.includes(ep.id)),
+	);
+	return { op, id, evidence, summary: line(data.summary, 150), knowledge: value, ...origin };
 }
 
 export interface Curation {
 	essentials: string[];
 	retire: string[];
+	rejected?: string[];
 }
 
-/** Essentials must be offered topics. Retirements must be offered documents, at most eight, never essential. */
+/** Essentials must be offered topics. Retirements must be offered documents, at most eight, never essential.
+ * Invalid entries are dropped individually. An oversized retirement list retires nothing. */
 export function parseCuration(text: string, topics: Set<string>, documents: Set<string>): Curation {
 	const { essentials, retire = [] } = parse(text);
-	if (!Array.isArray(essentials) || essentials.length > 16)
+	if (!Array.isArray(essentials) || !Array.isArray(retire))
 		throw new InvalidDream("Invalid primary memory selection.");
-	if (!Array.isArray(retire) || retire.length > 8) throw new InvalidDream("Invalid retirement list.");
-	const chosen = [...new Set(essentials.map((value) => line(value, 64)))];
-	if (chosen.some((id) => !topics.has(id))) throw new InvalidDream("The dream selected an unpublished topic.");
-	const retired = [...new Set(retire.map((value) => line(value, 64)))];
-	if (retired.some((id) => !documents.has(id) || chosen.includes(id)))
-		throw new InvalidDream("The dream retired a document it was not offered.");
-	return { essentials: chosen, retire: retired };
+	const rejected: string[] = [];
+	const ids = (values: unknown[]) =>
+		values.flatMap((value) => {
+			try {
+				return [line(value, 64)];
+			} catch (error) {
+				rejected.push((error as Error).message);
+				return [];
+			}
+		});
+	const chosen = [...new Set(ids(essentials))];
+	const unknown = chosen.filter((id) => !topics.has(id));
+	if (unknown.length) rejected.push(`Ignored essentials that are not offered topics: ${unknown.join(", ")}.`);
+	const selected = chosen.filter((id) => topics.has(id)).slice(0, 16);
+	if (retire.length > 8) {
+		rejected.push("Ignored a retirement list longer than 8.");
+		return { essentials: selected, retire: [], rejected };
+	}
+	const retired = [...new Set(ids(retire))];
+	const invalid = retired.filter((id) => !documents.has(id) || selected.includes(id));
+	if (invalid.length)
+		rejected.push(`Ignored retirements of documents not offered or kept essential: ${invalid.join(", ")}.`);
+	return { essentials: selected, retire: retired.filter((id) => !invalid.includes(id)), rejected };
 }
