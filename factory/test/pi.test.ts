@@ -306,3 +306,20 @@ test("the cheap tier repairs out-of-scope edits before the parent sees them", as
 	await jobs.accept(factory, LEAD, id);
 	assert.equal(readFileSync(join(job.cwd, "src/a.txt"), "utf8"), "a\n");
 });
+
+test("a key given with --api-key reaches child sessions", async (t) => {
+	const { dir, factory, host, recordUsage } = await fixture(t);
+	const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
+	const faux = fauxProvider({ tokensPerSecond: 100000 });
+	runtime.registerNativeProvider(faux.provider);
+	await runtime.setRuntimeApiKey("faux", "sk-runtime-only");
+	// The faux provider has its own auth, so stand in for a provider that reads the runtime key.
+	const registry = new ModelRegistry(runtime);
+	registry.getApiKeyForProvider = async () => "sk-runtime-only";
+	const received = t.mock.method(ModelRuntime.prototype, "setRuntimeApiKey");
+	host.execute = childRunner(dir, registry, false, recordUsage);
+	faux.setResponses([submit({ status: "completed", summary: "Checked" })]);
+	await factory.delegate(LEAD, { profile: "scout", objective: "Check" });
+	await factory.collect(LEAD);
+	assert.deepEqual(received.mock.calls.at(-1)?.arguments, ["faux", "sk-runtime-only"]);
+});

@@ -45,6 +45,11 @@ export function childRunner(
 		});
 		const runtime = await shared;
 		const model = resolveModel(runtime, registry, run.profile.model);
+		// The lead's --api-key lives only in its own runtime. Children read auth.json, so pass the key on.
+		if (registry.getProviderAuthStatus(model.provider).source === "runtime") {
+			const key = await registry.getApiKeyForProvider(model.provider);
+			if (key) await runtime.setRuntimeApiKey(model.provider, key);
+		}
 		const submission = resultTool();
 		const customTools = [...buildTools(() => factory, run.id, run.profile), submission.tool];
 		const instructions = childInstructions(run, factory.profiles);
