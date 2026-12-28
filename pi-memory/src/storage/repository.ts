@@ -81,7 +81,7 @@ export class Repository {
 		this.db.prepare("UPDATE projects SET version=version+1 WHERE project=?").run(project);
 	}
 
-	capture(project: string, episode: Episode) {
+	capture(project: string, episode: Episode, visibleText?: string) {
 		return this.write(() => {
 			if (!this.enabled(project, episode.session) || this.forgotten(project, episode.id)) return false;
 			this.ensure(project);
@@ -90,6 +90,7 @@ export class Repository {
 				.run(project, episode.id, episode.session, JSON.stringify(episode));
 			if (!result.changes) return false;
 			this.db.prepare("INSERT INTO search VALUES (?,?,?)").run(project, episode.id, episode.text);
+			if (visibleText !== undefined) this.indexSource(project, episode, visibleText);
 			return true;
 		});
 	}
@@ -97,6 +98,40 @@ export class Repository {
 	episode(project: string, id: string) {
 		const row = this.db.prepare("SELECT data FROM episodes WHERE project=? AND id=?").get(project, id);
 		return row ? decode<Episode>(row) : undefined;
+	}
+
+	// Index only captured ranges. A concurrent forget, pause or project disable wins.
+	indexSource(project: string, episode: Episode, text: string) {
+		if (!this.enabled(project, episode.session)) return;
+		const added = this.db
+			.prepare(
+				"INSERT OR IGNORE INTO source_keys(project,id) SELECT project,id FROM episodes WHERE project=? AND id=? AND session=?",
+			)
+			.run(project, episode.id, episode.session);
+		if (added.changes)
+			this.db.prepare("INSERT INTO source_search(rowid,content) VALUES (?,?)").run(added.lastInsertRowid, text);
+	}
+
+	unindexed(project: string) {
+		return this.db
+			.prepare(`SELECT e.data FROM episodes e LEFT JOIN source_keys k USING(project,id)
+   WHERE e.project=? AND k.key IS NULL AND e.session NOT IN (SELECT session FROM paused)`)
+			.all(project)
+			.map(decode<Episode>);
+	}
+
+	sourceList(project: string, query: string, offset: number, limit: number, session?: string) {
+		const terms = query.match(/[\p{L}\p{N}_]+/gu)?.slice(0, 12);
+		if (query && !terms?.length) return [];
+		const search = terms?.map((t) => `"${t}"`).join(" AND ");
+		return this.db
+			.prepare(`SELECT e.data FROM episodes e
+   ${search ? "JOIN source_keys k USING(project,id) JOIN source_search ON source_search.rowid=k.key" : ""}
+   WHERE e.project=? AND e.session NOT IN (SELECT session FROM paused)
+   ${session ? "AND e.session=?" : ""} ${search ? "AND source_search MATCH ?" : ""}
+   ORDER BY e.rowid DESC LIMIT ? OFFSET ?`)
+			.all(project, ...(session ? [session] : []), ...(search ? [search] : []), limit, offset)
+			.map(decode<Episode>);
 	}
 
 	history(project: string, id: string) {

@@ -14,6 +14,14 @@ const dir = resolve(
 );
 const memory = resolve(import.meta.dirname, "../pi-memory");
 const commandIndex = args[0] === "--agent-dir" ? 2 : 0;
+if (args[commandIndex] === "ui") {
+	process.env.PI_CODING_AGENT_DIR = dir;
+	process.execve(
+		process.execPath,
+		[process.execPath, join(import.meta.dirname, "ui/server.ts"), ...args.slice(commandIndex + 1)],
+		process.env,
+	);
+}
 if (args[commandIndex] === "memory") {
 	// Management commands may contain private notes. Never fall through to the chat prompt.
 	if (!existsSync(join(memory, "cli.ts"))) {

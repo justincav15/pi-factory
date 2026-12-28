@@ -1,7 +1,8 @@
 // Remove worktrees whose work is committed, integrated or can no longer be accepted. Branches, artifacts and traces stay.
+
 import { existsSync } from "node:fs";
 import * as git from "../workspace/git.ts";
-import { LEAD, type Run } from "./contracts.ts";
+import { type Job, LEAD, type Run } from "./contracts.ts";
 import type { Factory } from "./factory.ts";
 
 export interface Worktree {
@@ -128,4 +129,113 @@ export async function prune(factory: Factory, plan: PrunePlan) {
 	}
 	await git.forgetMissingWorktrees(root);
 	return { removed, kept };
+}
+
+/** Live cleanup has no force path. Serialize reclamation with a new reader's restore. */
+export class AutomaticCleanup {
+	readonly reasons = new Map<string, string>();
+	private readonly factory: Factory;
+	private sweeping?: Promise<void>;
+	private requested = false;
+	private closing = false;
+	private turn = false;
+
+	constructor(factory: Factory) {
+		this.factory = factory;
+	}
+
+	started() {
+		this.turn = true;
+	}
+	settled() {
+		this.turn = false;
+		return this.request();
+	}
+	async beforeAccess() {
+		while (this.sweeping) await this.sweeping;
+	}
+	request(closing = false) {
+		this.closing ||= closing;
+		if (!this.factory.tracksWork || (this.turn && !this.closing)) return;
+		this.requested = true;
+		this.sweeping ??= this.sweep().finally(() => {
+			this.sweeping = undefined;
+			this.factory.host.onCleanup?.();
+			if (this.requested) void this.request();
+		});
+		return this.sweeping;
+	}
+	private keep(job: Job) {
+		const { state } = this.factory;
+		if (state.job(job.id) !== job || !job.commit) return "job changed";
+		if (!this.closing && job.id === state.activeJobId) return "selected job";
+		if ((!this.closing && this.turn) || busy(this.factory, job.id)) return "active work";
+		for (const run of state.runs.values()) {
+			if (run.job === job.id && (run.pending || !run.result)) return "pending integration or assignment";
+		}
+	}
+	private async sweep() {
+		const { state } = this.factory;
+		while (this.requested) {
+			this.requested = false;
+			for (const job of state.jobs.values()) {
+				if (!job.commit || !existsSync(job.cwd)) continue;
+				try {
+					const reason = this.keep(job);
+					if (reason) {
+						this.reasons.set(job.id, reason);
+						continue;
+					}
+					const root = await this.factory.repositoryRoot();
+					if (
+						!git.managedWorkspace(state.directory, job.id, job.cwd) ||
+						(job.repositoryRoot && job.repositoryRoot !== root)
+					) {
+						this.reasons.set(job.id, "ownership uncertain");
+						continue;
+					}
+					const problem =
+						(await check(job.cwd, { head: job.commit, branch: job.branch, clean: true })) ??
+						(await git.cleanupProblem(job.cwd, await this.factory.shared(), job.commit, job.branch)) ??
+						this.keep(job);
+					if (problem) {
+						this.reasons.set(job.id, problem);
+						continue;
+					}
+					await git.git(root, ["worktree", "remove", job.cwd]);
+					this.reasons.delete(job.id);
+				} catch {
+					this.reasons.set(job.id, "could not prove safe removal");
+				}
+			}
+		}
+	}
+}
+
+export function worktreeInfo(factory: Factory, record: Job | Run) {
+	const { state } = factory;
+	const present = existsSync(record.cwd);
+	if ("assignment" in record) {
+		const reason =
+			record.assignment.workspace === "read"
+				? "Shared read-only workspace"
+				: !present
+					? record.result
+						? record.base
+							? "Released"
+							: "No worktree allocated"
+						: "Waiting for admission"
+					: (keepReason(factory, record) ?? "Retained for inspection");
+		return { present, reason, path: record.cwd };
+	}
+	const reason = !present
+		? record.commit
+			? "Released · restores on access"
+			: "Missing"
+		: !record.commit
+			? "Open job"
+			: state.activeJobId === record.id
+				? "Selected job"
+				: (factory.cleanup.reasons.get(record.id) ?? "Awaiting cleanup");
+	return { present, reason, path: record.cwd };
 }

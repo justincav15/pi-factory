@@ -67,6 +67,16 @@ export function allowedWorkspaceTools(profile: AgentProfile) {
 	});
 }
 
+/** The root coordinates across teams. Untagged legacy profiles form a single team. */
+export function mayCall(parent: AgentProfile | undefined, name: string, profile: AgentProfile) {
+	return (
+		name !== LEAD &&
+		(!parent ||
+			(parent.team ?? "Engineering") === (profile.team ?? "Engineering") ||
+			parent.alsoCalls?.includes(name) === true)
+	);
+}
+
 /** Read-only assignments lose all write and shell capabilities, even for a lead profile. Writable ones lose research. */
 export function resolveProfile(profiles: Profiles, assignment: Assignment) {
 	if (assignment.profile === LEAD) throw new Error("The lead profile is reserved for the root.");

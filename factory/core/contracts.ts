@@ -46,6 +46,25 @@ export const questionSchema = Type.Object({
 
 export type QuestionRequest = Static<typeof questionSchema>;
 
+const detail = Type.String({ pattern: "\\S" });
+/** The lead can frame a product choice without enlarging every child's question tool. */
+export const decisionSchema = Type.Object({
+	...questionSchema.properties,
+	recommendation: Type.Optional(Type.String({ description: "Exact label of the recommended choice." })),
+	context: Type.Optional(Type.String({ description: "Who is affected, why this matters now, and what changes." })),
+	choices: Type.Optional(
+		Type.Array(Type.Object({ label: detail, pros: detail, cons: detail }), {
+			minItems: 2,
+			description: "Concrete alternatives with the benefit and downside of each. Use instead of options.",
+		}),
+	),
+	rationale: Type.Optional(Type.String({ description: "Why the recommended choice best serves the user's goal." })),
+	supportingEvidence: notes(
+		"Exact artifact revisions supporting the recommendation. Separate from the eventual answer.",
+	),
+});
+export type DecisionRequest = Static<typeof decisionSchema>;
+
 /** One escalation and, once given, the parent's answer. */
 export type Question = QuestionRequest & { id?: string; answer?: string };
 
@@ -54,6 +73,8 @@ export type WorkItem = Readonly<{
 	objective: string;
 	request: ArtifactRef;
 	job?: string;
+	workstream?: string;
+	schedulingNote?: string;
 	priority: "low" | "normal" | "urgent";
 	after: string[];
 	status: "open" | "deferred" | "done" | "cancelled";
@@ -64,7 +85,7 @@ export type WorkItem = Readonly<{
 }>;
 
 export type Decision = Readonly<
-	QuestionRequest & {
+	DecisionRequest & {
 		id: string;
 		work: string[];
 		dismissed?: boolean;
@@ -72,6 +93,7 @@ export type Decision = Readonly<
 		questions: { run: string; id: string }[];
 		created: number;
 		answer?: string;
+		resolvedAt?: number;
 	}
 >;
 
@@ -99,6 +121,7 @@ export interface Candidate {
 	base: string;
 	tree: string;
 	paths: string[];
+	checkChanges?: { path: string; added: number; removed: number }[];
 	/** Path of the immutable patch artifact, recorded in the v1 session format. */
 	patch: string;
 }
@@ -134,6 +157,7 @@ export interface AgentResult {
 }
 
 export interface Check {
+	durationMs?: number;
 	workVersion?: string;
 	command: string;
 	tree: string;
@@ -158,6 +182,9 @@ export type Job = Readonly<{
 export type Run = Readonly<{
 	/** Batch timing and slot state are optional in older journals. */
 	batch?: string;
+	notify?: "asReady" | "batch";
+	/** Preserve the dispatch-time role even if the operator later changes it. */
+	review?: boolean;
 	dispatchedAt?: number;
 	phase?: "queued" | "running" | "waiting";
 	queuedAt?: number;
@@ -208,7 +235,20 @@ export type WorkChange =
 
 /** Fields an update can change. Identity, ownership, assignment and profile are fixed when a run starts. */
 export type RunPatch = Partial<
-	Omit<Run, "id" | "parent" | "job" | "work" | "assignment" | "profile" | "batch" | "dispatchedAt" | "started">
+	Omit<
+		Run,
+		| "id"
+		| "parent"
+		| "job"
+		| "work"
+		| "assignment"
+		| "profile"
+		| "batch"
+		| "notify"
+		| "review"
+		| "dispatchedAt"
+		| "started"
+	>
 >;
 
 /** Only the fields that changed. Unset lists fields that were cleared, since JSON cannot carry undefined. */

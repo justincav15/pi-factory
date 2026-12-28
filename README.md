@@ -20,6 +20,8 @@ cd /path/to/project
 pi-factory
 ```
 
+For the local [work board, decision inbox and Strata memory viewer](factory/README.md#browser-workspace), run `pi-factory ui` in the project and open the private URL it prints. The browser and terminal use the same role settings and Pi session files. The [operating policy](factory/OPERATING-POLICY.md) describes how the lead handles mixed requests, delegates parallel work, verifies changes and cleans up worktrees.
+
 `setup.sh` is safe to rerun. It installs the pinned dependencies, links `~/.local/bin/pi-factory`, copies `factory/factory.example.json` to `~/.pi/agent/factory.json` when absent, and, on first install, configures memory to refine itself every six hours with the scout model (a systemd user timer on Linux, manual `/memory dream` elsewhere). Dreams send bounded chat excerpts to that model and incur its charges.
 
 ## Develop

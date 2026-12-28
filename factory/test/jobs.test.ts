@@ -497,3 +497,91 @@ test("rejecting verification of a finished job preserves its original evidence",
 	await assert.rejects(jobs.verify(factory, LEAD, "false"), /Job finished/);
 	assert.equal(factory.state.job(job.id).check?.evidence, pass.evidence);
 });
+
+test("automatic cleanup is session-owned, waits for selection and restores exact commits with shared links", async (t) => {
+	const { cwd, factory } = await fixture(t, ["node_modules"], { live: true });
+	writeFileSync(join(cwd, ".gitignore"), "node_modules\nscratch\n");
+	await git(cwd, ["add", ".gitignore"]);
+	await git(cwd, ["commit", "-qm", "Ignore local files"]);
+	mkdirSync(join(cwd, "node_modules"));
+	writeFileSync(join(cwd, "node_modules", "module"), "shared");
+	const job = await jobs.create(factory, { objective: "Safe release" });
+	writeFileSync(join(job.cwd, "ready.txt"), "verified");
+	assert.ok((await jobs.verify(factory, LEAD, "true")).passed);
+	const done = await jobs.finish(factory);
+	await factory.cleanup.settled();
+	assert.ok(existsSync(job.cwd));
+	jobs.select(factory, LEAD);
+	const sweep = factory.cleanup.request();
+	jobs.select(factory, LEAD, job.id);
+	await sweep;
+	assert.ok(existsSync(job.cwd));
+	jobs.select(factory, LEAD);
+	await factory.cleanup.request();
+	assert.ok(!existsSync(job.cwd), factory.cleanup.reasons.get(job.id));
+	assert.equal(await git(cwd, ["rev-parse", job.branch]), done.commit);
+	assert.equal(readFileSync(join(cwd, "node_modules", "module"), "utf8"), "shared");
+	const paths = await Promise.all([
+		factory.workspaceFor(LEAD, "read", job.id),
+		factory.workspaceFor(LEAD, "read", job.id),
+	]);
+	assert.deepEqual(paths, [job.cwd, job.cwd]);
+	assert.equal(readFileSync(join(job.cwd, "ready.txt"), "utf8"), "verified");
+	assert.equal(await head(job.cwd), done.commit);
+	assert.ok(lstatSync(join(job.cwd, "node_modules")).isSymbolicLink());
+	jobs.select(factory, LEAD, job.id);
+	await factory.close();
+	assert.ok(!existsSync(job.cwd));
+	assert.ok(existsSync(join(cwd, "example.txt")));
+});
+
+test("automatic cleanup holds moved branches, dirty indexes, ignored data and busy operations", async (t) => {
+	const { factory } = await fixture(t, [], { live: true });
+	const job = await jobs.create(factory, { objective: "Protect changes" });
+	writeFileSync(join(job.cwd, ".gitignore"), "scratch\n");
+	await jobs.verify(factory, LEAD, "true");
+	await jobs.finish(factory);
+	jobs.select(factory, LEAD);
+	const check = async (reason: RegExp) => {
+		await factory.cleanup.request();
+		assert.ok(existsSync(job.cwd));
+		assert.match(factory.cleanup.reasons.get(job.id) ?? "", reason);
+	};
+	writeFileSync(join(job.cwd, "scratch"), "ignored");
+	await check(/ignored files/);
+	unlinkSync(join(job.cwd, "scratch"));
+	const file = join(job.cwd, "example.txt");
+	writeFileSync(file, "private");
+	await check(/uncommitted/);
+	await git(job.cwd, ["add", "example.txt"]);
+	writeFileSync(file, "original\n");
+	await check(/uncommitted/);
+	await git(job.cwd, ["restore", "--staged", "example.txt"]);
+	const gate = Promise.withResolvers<void>();
+	const op = factory.operations.enqueue(job.id, "verify", async () => {
+		await gate.promise;
+		return {};
+	});
+	try {
+		await check(/active work/);
+	} finally {
+		gate.resolve();
+	}
+	await factory.operations.settled(op.id);
+	await git(job.cwd, ["commit", "--allow-empty", "-qm", "unexpected"]);
+	await check(/moved/);
+});
+
+test("an unexpected staged version in a child cannot be deleted on release", async (t) => {
+	const { factory, host } = await fixture(t);
+	await jobs.create(factory, { objective: "Preserve staged files" });
+	host.execute = async (_factory, run) => {
+		writeFileSync(join(run.cwd, "example.txt"), "only staged");
+		await git(run.cwd, ["add", "example.txt"]);
+		writeFileSync(join(run.cwd, "example.txt"), "original\n");
+		return agentResult("completed", "No visible changes.");
+	};
+	const id = await factory.delegate(LEAD, { profile: "worker", objective: "Inspect" });
+	await factory.collect(LEAD);
+	assert.equal(await git(factory.state.run(id).cwd, ["show", ":example.txt"]), "only staged");
+});

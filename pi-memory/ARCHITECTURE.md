@@ -2,6 +2,12 @@
 
 Start in [index.ts](index.ts). It registers the chat controls, listens for Pi events and holds one active turn at a time. The extension works without Factory. [README.md](README.md) covers installation, commands and privacy.
 
+## Source retrieval
+
+The [source reader](src/pi/sources.ts) resolves an episode using its recorded session, canonical working directory and exact parent chain from the last entry to the first. It accepts an episode ID. The stored file path stays on the server. Only visible user and successful assistant text is returned after redaction. Verification episodes expose only their check. Missing or unverifiable ranges are unavailable.
+
+Schema version 2 adds a contentless FTS5 index with stable keys referencing captured episodes. The original bounded evidence remains unchanged. New turns contribute search postings at capture. The first source search indexes eligible historical ranges grouped by session file. Deleting an episode cascades to its search postings. The [operator bridge](src/pi/strata.ts) and lead tools share this reader. Child tools have no source access.
+
 ## Follow one fact
 
 Suppose a user explains in an enabled chat that staging uses the west cluster, and the agent deploys there successfully.

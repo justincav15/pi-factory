@@ -6,10 +6,10 @@ import {
 	type ArtifactRef,
 	currentInputs,
 	type Decision,
+	type DecisionRequest,
 	LEAD,
 	newId,
 	openQuestion,
-	type QuestionRequest,
 	type Run,
 	type WorkItem,
 } from "./contracts.ts";
@@ -17,9 +17,18 @@ import type { Factory } from "./factory.ts";
 import type { SessionState } from "./state.ts";
 
 const text = Type.String({ pattern: "\\S" });
+export const grouping = {
+	workstream: Type.Optional(
+		Type.String({ pattern: "\\S", maxLength: 90, description: "Short shared outcome name across tasks and jobs." }),
+	),
+	schedulingNote: Type.Optional(
+		Type.String({ pattern: "\\S", maxLength: 320, description: "Why now, in parallel, or after a dependency." }),
+	),
+};
 export const workSchema = Type.Object(
 	{
 		action: Type.Enum(["create", "update", "defer", "resume", "cancel", "complete"] as const, { type: "string" }),
+		...grouping,
 		id: Type.Optional(text),
 		request: Type.Optional(
 			Type.String({ pattern: "\\S", description: "Original request on create, additional requirements on update." }),
@@ -34,6 +43,8 @@ export const workSchema = Type.Object(
 export type WorkRequest = Static<typeof workSchema>;
 
 interface Revision {
+	workstream?: string;
+	schedulingNote?: string;
 	request?: string;
 	jobId?: string;
 	priority?: WorkItem["priority"];
@@ -56,6 +67,20 @@ export function blockers(state: SessionState, item: WorkItem) {
 
 export function decisionRefs(state: SessionState, work: string) {
 	return [...state.decisions.values()].flatMap((d) => (d.work.includes(work) && d.evidence ? [d.evidence] : []));
+}
+
+/** Test the effective grants, including dependencies of a shared plan. Only direct owners receive operator decisions. */
+export function obsoleteEdit(state: SessionState, run: Run) {
+	if (!run.work) return;
+	const item = state.item(run.work);
+	if (item.status === "cancelled") return "Task cancelled";
+	const inputs = currentInputs(run);
+	const stale = state.staleInputs(inputs);
+	if (stale.length) return `Inputs since revised: ${stale.join(", ")}`;
+	if (run.parent === LEAD) {
+		const missing = [item.request, ...decisionRefs(state, run.work)].filter((ref) => !inputs.includes(ref));
+		if (missing.length) return `Missing current request or answer: ${missing.join(", ")}`;
+	}
 }
 
 export function jobWork(state: SessionState, job: string) {
@@ -116,11 +141,11 @@ export class WorkCoordinator {
 
 	/** The work tool's single schema. Each action maps to one method. */
 	async apply(params: WorkRequest) {
-		const { action, id, request, jobId, priority, after, evidence } = params;
-		if (action === "create") return this.create({ request, jobId, priority, after });
+		const { action, id, evidence, ...revision } = params;
+		if (action === "create") return this.create(revision);
 		const target = id ?? "";
-		if (action === "update") return this.amend(target, { request, jobId, priority, after });
-		if (request || jobId || priority || after) throw new Error("Use update to revise work.");
+		if (action === "update") return this.amend(target, revision);
+		if (Object.values(revision).some((v) => v !== undefined)) throw new Error("Use update to revise work.");
 		if (action !== "complete" && evidence) throw new Error("Only complete takes evidence.");
 		switch (action) {
 			case "defer":
@@ -137,6 +162,8 @@ export class WorkCoordinator {
 	/** Record a requested outcome. requestRef reuses a job's requirements instead of publishing a copy. */
 	create({
 		request = "",
+		workstream,
+		schedulingNote,
 		requestRef,
 		jobId,
 		priority = "normal",
@@ -163,6 +190,8 @@ export class WorkCoordinator {
 			id,
 			objective,
 			request: ref,
+			workstream: workstream?.trim(),
+			schedulingNote: schedulingNote?.trim(),
 			job: jobId,
 			priority,
 			after: dependencies,
@@ -175,7 +204,7 @@ export class WorkCoordinator {
 	}
 
 	/** Amend requirements, bind a branch, reprioritize or replace dependencies. Live owners receive the amendment. */
-	async amend(id: string, { request, jobId, priority, after }: Revision) {
+	async amend(id: string, { request, jobId, priority, after, workstream, schedulingNote }: Revision) {
 		const { state } = this;
 		const prior = this.open(id);
 		const owners = this.owners(id);
@@ -203,6 +232,8 @@ export class WorkCoordinator {
 		const item = this.save(prior, {
 			request: ref,
 			job,
+			workstream: workstream?.trim() ?? prior.workstream,
+			schedulingNote: schedulingNote?.trim() ?? prior.schedulingNote,
 			priority: priority ?? prior.priority,
 			after: after ? this.dependencies(id, after, prior.after) : prior.after,
 		});
@@ -228,7 +259,7 @@ export class WorkCoordinator {
 				decision.work.includes(id) &&
 				decision.work.every((key) => state.item(key).status === "cancelled")
 			)
-				state.saveDecision({ ...decision, dismissed: true });
+				state.saveDecision({ ...decision, dismissed: true, resolvedAt: Date.now() });
 		}
 		await Promise.all(this.owners(id).map((r) => this.factory.cancel(LEAD, r.id)));
 		const dependents = [...state.work.values()]
@@ -267,8 +298,36 @@ export class WorkCoordinator {
 	}
 
 	/** Group a consequential question for the user. Linked runs and work wait until it is answered. */
-	raise(request: QuestionRequest, work: string[] = [], ids: string[] = []) {
+	raise(request: DecisionRequest, work: string[] = [], ids: string[] = []) {
 		const { state } = this;
+		if (request.supportingEvidence) {
+			const refs = [...new Set(request.supportingEvidence)];
+			for (const ref of refs) {
+				state.artifactFor(LEAD, ref);
+				state.readArtifact(ref);
+			}
+			request = { ...request, supportingEvidence: refs };
+		}
+		if (request.choices) {
+			const labels = request.choices.map((choice) => choice.label.trim());
+			if (
+				labels.length < 2 ||
+				request.choices.some((c) => !c.label.trim() || !c.pros.trim() || !c.cons.trim()) ||
+				new Set(labels).size !== labels.length ||
+				!request.context?.trim() ||
+				!request.rationale?.trim() ||
+				!request.recommendation ||
+				!labels.includes(request.recommendation)
+			)
+				throw new Error(
+					"Give context, distinct choices with pros and cons, the exact recommended label and your rationale.",
+				);
+			request = {
+				...request,
+				choices: request.choices.map((c, i) => ({ ...c, label: labels[i] })),
+				options: labels,
+			};
+		}
 		const questions = [...new Set(ids)].map((run) => {
 			const q = openQuestion(state.child(LEAD, run));
 			if (!q?.id) throw new Error(`No open question from ${run}`);
@@ -300,7 +359,7 @@ export class WorkCoordinator {
 			summary: answer,
 			content: JSON.stringify({ id, question: decision.question, answer }),
 		});
-		state.saveDecision({ ...decision, answer, evidence });
+		state.saveDecision({ ...decision, answer, evidence, resolvedAt: Date.now() });
 		const recipients = decision.questions.filter((q) => openQuestion(state.run(q.run))?.id === q.id);
 		const resumed: string[] = [];
 		for (const q of recipients) {

@@ -79,6 +79,9 @@ test("direct delegation, a fresh kickoff and optional independent review produce
 		await jobs.finish(factory);
 		const report = await reportFor(factory.state, session.getBranch());
 		assert.equal(report.verifiedOutcomes, 1);
+		assert.equal(report.metrics.firstChecks, 1);
+		assert.equal(report.metrics.firstPassed, 1);
+		assert.equal(report.metrics.reviews, strategy === "review" ? 1 : 0);
 		assert.equal(report.agents.length, { worker: 1, plan: 2, review: 3 }[strategy]);
 		assert.equal(
 			report.tokens,
@@ -92,6 +95,10 @@ test("direct delegation, a fresh kickoff and optional independent review produce
 				queueMs: report.queueMs,
 				cacheRead: report.usage.cacheRead,
 				verified: report.verifiedOutcomes,
+				reviews: report.metrics.reviews,
+				leadTurns: report.lead.turns,
+				verificationMs: report.metrics.verificationMs,
+				replacements: report.reassignments,
 			}),
 		);
 	}

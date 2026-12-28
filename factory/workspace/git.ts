@@ -144,8 +144,7 @@ export async function createWorktree(source: string, path: string, base: string,
 
 /** Recreate a pruned task worktree. The branch, not the directory, holds the committed work. */
 export async function restoreWorktree(repositoryRoot: string, path: string, branch: string, shared: SharedPaths) {
-	// Forget the removed directory first. Git refuses to check out a branch it still records elsewhere.
-	await forgetMissingWorktrees(repositoryRoot);
+	// Factory release removes its registration. Never prune unrelated missing worktrees on a read.
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 	await git(repositoryRoot, ["worktree", "add", "--quiet", path, branch]);
 	await linkShared(realpathSync(path), shared);
@@ -220,14 +219,23 @@ export function forgetMissingWorktrees(repositoryRoot: string) {
 	return git(repositoryRoot, ["worktree", "prune"]);
 }
 
+export function managedWorkspace(directory: string, id: string, cwd: string) {
+	if (!/^(job|run)-[a-zA-Z0-9-]+$/.test(id)) return false;
+	const parent = join(realpathSync(directory), "worktrees");
+	return realpathSync(parent) === parent && join(parent, id) === cwd && realpathSync(cwd) === cwd;
+}
+
 /**
  * Remove a child worktree whose work is fully represented elsewhere: an integrated patch, or no changes at all.
  * Ignored files such as build output and shared links are disposable. Anything else stays for inspection.
  */
-export async function releaseWorktree(repositoryRoot: string, run: Run) {
+export async function releaseWorktree(repositoryRoot: string, directory: string, run: Run) {
 	if (!run.base || !existsSync(run.cwd)) return;
 	try {
+		if (!managedWorkspace(directory, run.id, run.cwd) || run.pending) return;
 		await assertWorkspace(run.cwd);
+		// An unexpected staged version could otherwise disappear even if the visible files are unchanged.
+		await git(run.cwd, ["diff", "--cached", "--quiet", "HEAD", "--"]);
 		if ((await head(run.cwd)) !== run.base || (await git(run.cwd, ["branch", "--show-current"]))) return;
 		const expected = run.candidate
 			? run.integrated && run.candidate.tree
@@ -236,5 +244,33 @@ export async function releaseWorktree(repositoryRoot: string, run: Run) {
 		await git(repositoryRoot, ["worktree", "remove", "--force", run.cwd]);
 	} catch {
 		// Cleanup is best effort. Its failure must not turn a recorded acceptance into another attempt.
+	}
+}
+
+/** Keep even ignored data on committed branches, except for known links back to the checkout. */
+export async function cleanupProblem(cwd: string, { from, patterns }: SharedPaths, commit: string, branch: string) {
+	const status = await git(cwd, [
+		"status",
+		"--branch",
+		"--porcelain=v2",
+		"-z",
+		"--untracked-files=all",
+		"--ignored=matching",
+	]);
+	const entries = status.split("\0");
+	if (!entries.includes(`# branch.oid ${commit}`) || !entries.includes(`# branch.head ${branch}`))
+		return "HEAD or branch moved";
+	const shared = new Set(patterns.flatMap((pattern) => globSync(pattern, { cwd: from })));
+	for (const entry of entries) {
+		if (!entry || entry.startsWith("# ")) continue;
+		if (!entry.startsWith("! ")) return "uncommitted changes";
+		const name = entry.slice(2);
+		const link = join(cwd, name);
+		if (
+			!shared.has(name) ||
+			!lstatSync(link).isSymbolicLink() ||
+			realpathSync(link) !== realpathSync(join(from, name))
+		)
+			return "ignored files retained";
 	}
 }

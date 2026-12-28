@@ -6,6 +6,7 @@ import { FACTORY_ENTRY, WORK_ENTRY } from "../core/contracts.ts";
 import { Factory } from "../core/factory.ts";
 import { SessionState } from "../core/state.ts";
 import { continuation } from "../core/views.ts";
+import type { FactoryObserver } from "../index.ts";
 import { childRunner } from "./child-session.ts";
 import { runCommand } from "./command.ts";
 import { journal } from "./journal.ts";
@@ -19,6 +20,7 @@ export function startSession(
 	agentDir: string,
 	config: FactoryConfig,
 	registered: ReadonlySet<string>,
+	observe?: FactoryObserver,
 ) {
 	const live = (ctx.mode === "tui" || ctx.mode === "rpc") && !pi.getFlag("factory-foreground");
 	const directory = join(agentDir, "factory", ctx.sessionManager.getSessionId());
@@ -41,6 +43,9 @@ export function startSession(
 	const notices = live ? notifications(pi, state) : undefined;
 	if (notices) state.subscribe(notices.changed);
 	state.subscribe((change) => {
+		if (live && !closed && (change.kind === "select" || (change.kind === "operation" && change.value.ended))) {
+			void factory.cleanup.request();
+		}
 		if (live && change.kind === "operation") {
 			const { id, job, status, ended } = change.value;
 			pi.events.emit("factory:operation", { id, job, status, ended: ended !== undefined });
@@ -56,6 +61,7 @@ export function startSession(
 	);
 	const factory = new Factory(state, config, ctx.cwd, {
 		live,
+		onCleanup: observe?.cleanup,
 		onJournalError: (error) =>
 			ctx.ui.notify(
 				`Factory stopped background operations after a journal failure. Inspect the task branch before retrying. ${error}`,
@@ -71,6 +77,8 @@ export function startSession(
 			},
 			pi.events,
 			ctx.isProjectTrusted() ? SettingsManager.create(ctx.cwd, agentDir).getSettings().compaction : undefined,
+			observe?.child,
+			observe?.prompt,
 		),
 		verify: (cwd, command, signal) =>
 			runCommand(cwd, command, { signal, timeout: config.verifyTimeoutMinutes * 60_000 }),

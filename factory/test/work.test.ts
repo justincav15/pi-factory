@@ -11,6 +11,7 @@ import { allowedJobActions } from "../core/permissions.ts";
 import { continuation, inspect, pendingDecisions, workView } from "../core/views.ts";
 import { jobTool } from "../pi/job-tool.ts";
 import { notifications } from "../pi/notifications.ts";
+import { buildTools } from "../pi/tools.ts";
 import { fixture } from "./fixture.ts";
 
 const scout = { profile: "scout", objective: "Review options" };
@@ -18,6 +19,91 @@ const worker = { profile: "worker", objective: "feature.txt", scope: ["feature.t
 const live = { live: true };
 const one = { live: true, maxConcurrentChildren: 1 };
 const timeout = { timeout: 10000 };
+
+test("new live asks require a real comparison and replay keeps the product rationale", async (t) => {
+	const { factory, replay } = await fixture(t, [], live);
+	const tool = buildTools(() => factory, LEAD, factory.profiles.lead).find((t) => t.name === "ask")!;
+	const call = async (fields: object) =>
+		tool.execute(
+			"ask",
+			{ question: "Import partial files?", ...fields } as never,
+			undefined,
+			undefined,
+			{} as ExtensionToolContext,
+		);
+	const ref = jobs.publish(factory, LEAD, {
+		kind: "report",
+		title: "Import replay",
+		summary: "Retry cost",
+		content: "7 duplicates on retry.",
+	});
+	const details = {
+		supportingEvidence: [ref],
+		context: "One invalid email can block the entire upload.",
+		choices: [
+			{ label: "Accept valid rows", pros: "Most contacts are ready.", cons: "A retry needs deduplication." },
+			{ label: "Reject all", pros: "Can retry the same file.", cons: "One typo blocks the rest." },
+		],
+		recommendation: "Accept valid rows",
+		rationale: "Users can fix only the rejected rows.",
+	};
+	await assert.rejects(call({ options: ["yes", "no"] }), /choices/);
+	await assert.rejects(call({ ...details, supportingEvidence: [ref.split("@")[0]] }), /exact artifact/);
+	await assert.rejects(call({ ...details, recommendation: "yes" }), /recommended label/);
+	await assert.rejects(call({ ...details, choices: [details.choices[0], details.choices[0]] }), /distinct choices/);
+	assert.equal(factory.state.decisions.size, 0);
+	await call(details);
+	const [decision] = pendingDecisions(replay().state);
+	assert.deepEqual(decision.choices, details.choices);
+	assert.equal(decision.rationale, details.rationale);
+	assert.deepEqual(decision.supportingEvidence, [ref]);
+	assert.equal(decision.evidence, undefined);
+	await factory.work.answer(decision.id, "Accept valid rows");
+	const answered = replay().state.decision(decision.id);
+	assert.notEqual(answered.evidence, ref);
+	assert.deepEqual(answered.supportingEvidence, [ref]);
+});
+
+test("uncapped live batches run all independent slices while dependencies still wait", timeout, async (t) => {
+	const { factory, host } = await fixture(t, [], live);
+	const first = await factory.work.apply({ action: "create", request: "Research" });
+	const then = await factory.work.apply({ action: "create", request: "Synthesize", after: [first.id] });
+	const gate = Promise.withResolvers<void>();
+	const entered = new Set<string>();
+	host.execute = async (_, run) => {
+		entered.add(run.id);
+		await gate.promise;
+		return agentResult("completed", "Done");
+	};
+	const blocked = await factory.delegate(LEAD, scout, { work: then.id });
+	const batch = await factory.dispatch(
+		LEAD,
+		Array.from({ length: 32 }, () => scout),
+		[],
+		undefined,
+		{ work: first.id },
+	);
+	const ids = batch.flatMap((r) => ("id" in r ? [r.id] : []));
+	try {
+		await setImmediate();
+		assert.equal(ids.length, 32);
+		assert.deepEqual(entered, new Set(ids));
+		assert.equal(factory.state.run(blocked).phase, "queued");
+	} finally {
+		gate.resolve();
+	}
+	await factory.collect(LEAD, { ids });
+	const evidence = factory.state.publish({
+		owner: LEAD,
+		kind: "report",
+		title: "Research",
+		content: "Findings",
+		summary: "Ready",
+	});
+	await factory.work.complete(first.id, evidence);
+	await factory.collect(LEAD, { ids: [blocked] });
+	assert.ok(entered.has(blocked));
+});
 
 test("live work shares a bounded pool and a priority change reorders unstarted work", timeout, async (t) => {
 	const { factory, host } = await fixture(t, [], one);
@@ -125,7 +211,7 @@ test(
 	timeout,
 	async (t) => {
 		const { factory, host } = await fixture(t, [], live);
-		assert.equal(factory.slots.limit, 4);
+		assert.equal(factory.slots.limit, undefined);
 		const job = await jobs.create(factory, { objective: "First" });
 		const item = await factory.work.apply({ action: "create", jobId: job.id, request: "Feature" });
 		const id = await factory.delegate(LEAD, worker, { work: item.id });
@@ -488,4 +574,198 @@ test("the default inventory stays proportional to outstanding work, and observer
 		all.agents.map((a) => a.id),
 		[done],
 	);
+});
+
+test("mixed intake can regroup four tasks without changing request pins or verification", timeout, async (t) => {
+	const { factory, replay } = await fixture(t, [], live);
+	const ui = await jobs.create(factory, { objective: "UI" });
+	await assert.rejects(factory.delegate(LEAD, worker), /tracked task/);
+	const check = await factory.delegate(LEAD, scout);
+	await factory.collect(LEAD, { ids: [check] });
+	assert.equal(factory.state.run(check).work, undefined);
+	const refactor = factory.work.create({ workstream: "Interface", request: "Refactor the UI", jobId: ui.id });
+	const bug = await jobs.create(factory, { objective: "Crash" });
+	const repair = factory.work.create({
+		workstream: "Reliability",
+		request: "Fix the crash",
+		jobId: bug.id,
+		priority: "urgent",
+	});
+	const feature = factory.work.create({
+		workstream: "Exports",
+		request: "Implement exports",
+		schedulingNote: "Explore data limits in parallel.",
+	});
+	const option = factory.work.create({ request: "Toolbar option", jobId: ui.id, after: [refactor.id] });
+	assert.equal(factory.state.work.size, 4);
+	assert.ok((await jobs.verify(factory, LEAD, "true", undefined, ui.id)).passed);
+	const queue = await factory.work.apply({
+		action: "update",
+		id: option.id,
+		workstream: "Interface",
+		priority: "low",
+		after: [refactor.id, repair.id],
+		schedulingNote: "Depends on the new toolbar and crash fix.",
+	});
+	assert.equal(queue.request, option.request);
+	assert.ok(factory.currentCheck(ui.id));
+	const updated = await factory.work.apply({
+		action: "update",
+		id: repair.id,
+		workstream: "Interface",
+		schedulingNote: "Fix before the toolbar changes.",
+	});
+	assert.equal(updated.job, bug.id);
+	const restored = replay();
+	const tasks = workView(restored.state);
+	assert.equal(tasks.filter((item) => item.workstream === "Interface").length, 3);
+	assert.equal(tasks.find((item) => item.id === option.id)?.priority, "low");
+	assert.deepEqual(tasks.find((item) => item.id === option.id)?.blocked, [refactor.id, repair.id]);
+	assert.equal(restored.state.item(feature.id).schedulingNote, "Explore data limits in parallel.");
+	assert.ok(restored.currentCheck(ui.id));
+	assert.equal(restored.state.item(repair.id).job, bug.id);
+});
+
+test("an obsolete plan stops only the queued edits, before checkout or execution", timeout, async (t) => {
+	const { factory, host, replay } = await fixture(t, [], one);
+	const { work, state } = factory;
+	const job = await jobs.create(factory, { objective: "Shared contract" });
+	const item = work.create({ request: "Update view", jobId: job.id });
+	const other = work.create({ request: "Independent change", jobId: job.id });
+	const draft = { kind: "plan", title: "Interface", summary: "Version", content: "Original" };
+	const plan = jobs.publish(factory, LEAD, draft);
+	const dependent = jobs.publish(factory, LEAD, { ...draft, title: "Consumer", inputs: [plan] });
+	const hold = Promise.withResolvers<void>();
+	const started: string[] = [];
+	host.execute = async (_, run) => {
+		started.push(run.id);
+		if (run.assignment.objective === "hold") await hold.promise;
+		return agentResult("completed", "Done");
+	};
+	const busy = await factory.delegate(LEAD, { ...scout, objective: "hold" }, { work: other.id });
+	const old = await factory.delegate(LEAD, { ...worker, inputs: [plan] }, { work: item.id, notify: "batch" });
+	const indirect = await factory.delegate(LEAD, { ...worker, inputs: [dependent] }, { work: item.id });
+	const history = await factory.delegate(LEAD, { ...scout, inputs: [plan] }, { work: item.id });
+	const current = await factory.delegate(LEAD, worker, { work: other.id });
+	jobs.publish(factory, LEAD, { ...draft, content: "Updated", previous: plan });
+	hold.resolve();
+	await factory.collect(LEAD);
+	assert.deepEqual(started, [busy, history, current]);
+	for (const id of [old, indirect]) {
+		const run = state.run(id);
+		assert.equal(run.result?.status, "cancelled");
+		assert.match(run.result?.summary ?? "", /Skipped before execution/);
+		assert.ok(run.result?.summary.includes(plan));
+		assert.equal(run.base, undefined);
+		assert.equal(existsSync(run.cwd), false);
+		assert.equal(run.tokens, 0);
+		assert.equal(run.cost, 0);
+		assert.equal(replay().state.run(id).result?.summary, run.result?.summary);
+	}
+	assert.equal(state.item(item.id).status, "open");
+	assert.equal(factory.runningCount, 0);
+});
+
+test("admission uses effective grants, amended requirements and a late decision answer", timeout, async (t) => {
+	const { factory, host } = await fixture(t, [], one);
+	const { work, state } = factory;
+	const job = await jobs.create(factory, { objective: "Import" });
+	const item = work.create({ request: "Validate CSV", jobId: job.id });
+	const question = work.raise({ question: "Accept partial files?" }, [item.id]);
+	const draft = { kind: "plan", title: "Parser", summary: "Strategy", content: "Original" };
+	const plan = jobs.publish(factory, LEAD, draft);
+	const id = await factory.delegate(LEAD, { ...worker, inputs: [plan] }, { work: item.id });
+	assert.equal(state.run(id).phase, "queued");
+	const revision = jobs.publish(factory, LEAD, { ...draft, previous: plan, content: "Revised" });
+	await factory.steer(LEAD, id, "Use this plan", [revision]);
+	const amendment = await work.amend(item.id, { request: "Add a warning" });
+	let pins: string[] = [];
+	host.execute = async (_, run) => {
+		pins = currentInputs(run);
+		return agentResult("completed", "Updated");
+	};
+	const answer = await work.answer(question.id, "Yes");
+	const [result] = await factory.collect(LEAD);
+	assert.equal(result.status, "completed", result.summary);
+	for (const ref of [revision, amendment.request, answer.evidence]) assert.ok(pins.includes(ref));
+	assert.ok(!pins.includes(plan));
+});
+
+test("an input revised during checkout skips the model and releases the unused workspace", timeout, async (t) => {
+	const { factory, host } = await fixture(t, [], live);
+	const job = await jobs.create(factory, { objective: "Change during admission" });
+	const item = factory.work.create({ request: "Edit", jobId: job.id });
+	const draft = { kind: "plan", title: "Plan", summary: "Contract", content: "Original" };
+	const plan = jobs.publish(factory, LEAD, draft);
+	let called = false;
+	host.execute = async () => {
+		called = true;
+		return agentResult("completed", "Unexpected");
+	};
+	const unsubscribe = factory.state.subscribe((change) => {
+		if (change.kind !== "runUpdate" || !factory.state.run(change.id).base) return;
+		unsubscribe();
+		jobs.publish(factory, LEAD, { ...draft, previous: plan, content: "New contract" });
+	});
+	const id = await factory.delegate(LEAD, { ...worker, inputs: [plan] }, { work: item.id });
+	await factory.collect(LEAD);
+	const run = factory.state.run(id);
+	assert.equal(run.result?.status, "cancelled");
+	assert.ok(run.base);
+	assert.equal(called, false);
+	assert.equal(existsSync(run.cwd), false);
+});
+
+test("a writing worker keeps its session when a pinned plan changes while it waits", timeout, async (t) => {
+	const { factory, host } = await fixture(t, [], one);
+	const job = await jobs.create(factory, { objective: "Preserve live edits" });
+	const item = factory.work.create({ request: "Edit", jobId: job.id });
+	const draft = { kind: "plan", title: "Plan", summary: "Contract", content: "Original" };
+	const plan = jobs.publish(factory, LEAD, draft);
+	host.execute = async (f, run) => {
+		writeFileSync(join(run.cwd, worker.objective), "Keep this edit");
+		await f.ask(run.id, { question: "Continue?" });
+		return agentResult("completed", "Ready for reconciliation");
+	};
+	const id = await factory.delegate(LEAD, { ...worker, inputs: [plan] }, { work: item.id });
+	const [waiting] = await factory.collect(LEAD);
+	jobs.publish(factory, LEAD, { ...draft, previous: plan, content: "New contract" });
+	factory.answer(LEAD, id, waiting.question!.id!, "Continue");
+	const [result] = await factory.collect(LEAD);
+	assert.equal(result.status, "completed");
+	await assert.rejects(jobs.accept(factory, LEAD, id), /stale/);
+	assert.equal(readFileSync(join(factory.state.run(id).cwd, worker.objective), "utf8"), "Keep this edit");
+});
+
+test("restoring a busy branch surfaces late exceptions and points to the full inventory", timeout, async (t) => {
+	const { factory, host, replay } = await fixture(t, [], live);
+	const { work } = factory;
+	const job = await jobs.create(factory, { objective: "Many streams" });
+	for (let i = 0; i < 50; i++) work.create({ request: `Routine item ${i}`, workstream: `Stream ${i}` });
+	const urgent = work.create({ request: "Repair crash", priority: "urgent" });
+	const decision = work.create({ request: "Choose a policy" });
+	work.raise({ question: "Include archived records?" }, [decision.id]);
+	const pending = work.create({ request: "Check the toolbar", jobId: job.id });
+	const patch = await factory.delegate(LEAD, worker, { work: pending.id });
+	await factory.collect(LEAD);
+	const changed = work.create({ request: "Account settings", jobId: job.id });
+	await factory.delegate(LEAD, worker, { work: changed.id });
+	await factory.collect(LEAD);
+	await work.amend(changed.id, { request: "Support teams" });
+	const failed = work.create({ request: "Investigate" });
+	host.execute = async () => agentResult("failed", "Needs a different approach");
+	const failure = await factory.delegate(LEAD, scout, { work: failed.id });
+	await factory.collect(LEAD);
+	const state = replay().state;
+	const summary = JSON.parse(continuation(state));
+	assert.equal(summary.unfinished, 55);
+	assert.equal(summary.work.length, 20);
+	assert.equal(summary.work[0].id, decision.id);
+	for (const w of [urgent, pending, changed, failed])
+		assert.ok(summary.work.slice(0, 5).some((v: { id: string }) => v.id === w.id));
+	assert.ok(JSON.stringify(summary.agents).includes(patch));
+	assert.ok(JSON.stringify(summary.agents).includes(failure));
+	assert.match(JSON.stringify(summary.agents), /inputs changed/);
+	assert.match(summary.more, /work.*attention.*patches/);
+	assert.equal(workView(state).length, 55);
 });

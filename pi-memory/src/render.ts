@@ -31,7 +31,12 @@ const warning = "Remembered information is fallible. Current instructions take p
 const hint = "More available via memory_search and memory_read.";
 
 /** Fit whole lines within Pi's four-characters-per-token estimate. Only children get matching lookup hints. */
-export function renderPrimary({ docs, essentials }: Primary, budget: number, child = false): string {
+export function renderPrimary(
+	{ docs, essentials }: Primary,
+	budget: number,
+	child = false,
+	selected?: Document[],
+): string {
 	if (!docs.length) return "";
 	const limit = budget * 4;
 	const items = new Map(docs.map((doc) => [reference(doc), doc]));
@@ -48,6 +53,7 @@ export function renderPrimary({ docs, essentials }: Primary, budget: number, chi
 		if (!doc || !primaryEligible(doc) || doc.knowledge.kind !== "topic") continue;
 		const [first, ...rest] = doc.knowledge.facts;
 		if (!add(`- [${source(doc)}] ${id} — ${first}`)) continue;
+		selected?.push(doc);
 		// A topic that does not fit whole keeps the lookup hint.
 		if (rest.every((fact) => add(`  - ${fact}`))) items.delete(id);
 	}

@@ -1,12 +1,12 @@
 // A job owns a local branch. Only the lead can finish it, after verifying the combined tree.
 import { join } from "node:path";
 import * as git from "../workspace/git.ts";
-import { applyIntegration, capturePatch, prepareIntegration } from "../workspace/patches.ts";
+import { applyIntegration, capturePatch, checkChanges, prepareIntegration } from "../workspace/patches.ts";
 import { checkScope } from "../workspace/scope.ts";
 import { type Candidate, currentInputs, type Job, LEAD, newId, type Run } from "./contracts.ts";
 import type { Factory } from "./factory.ts";
 import type { ArtifactDraft } from "./state.ts";
-import { assertReadyToFinish, decisionRefs, workVersion } from "./work.ts";
+import { assertReadyToFinish, obsoleteEdit, workVersion } from "./work.ts";
 
 /** The Pi adapter confirms with the user before calling this. */
 export async function initialize(factory: Factory) {
@@ -161,7 +161,13 @@ export async function captureCandidate(factory: Factory, run: Run): Promise<Cand
 		tree,
 		inputs: currentInputs(factory.state.run(run.id)),
 	});
-	return { base: run.base, tree, paths, patch: factory.state.artifact(ref).reference };
+	return {
+		base: run.base,
+		tree,
+		paths,
+		patch: factory.state.artifact(ref).reference,
+		checkChanges: await checkChanges(run.cwd, run.base, tree, paths),
+	};
 }
 
 function completedCandidate(factory: Factory, actor: string, runId: string, jobId?: string) {
@@ -202,13 +208,7 @@ export async function accept(factory: Factory, actor: string, runId: string, job
 	if (run.rejection) throw new Error("Patch was rejected. Reassign the work with the required correction.");
 	if (run.integrated) return run.integrated;
 	function checkInputs() {
-		if (
-			run.work &&
-			!run.pending &&
-			(state.staleInputs(currentInputs(run)).length ||
-				state.item(run.work).status === "cancelled" ||
-				(actor === LEAD && decisionRefs(state, run.work).some((ref) => !currentInputs(run).includes(ref))))
-		)
+		if (!run.pending && obsoleteEdit(state, run))
 			throw new Error("Candidate has stale or cancelled inputs. Reconcile against the current request.");
 	}
 	checkInputs();
@@ -225,7 +225,7 @@ export async function accept(factory: Factory, actor: string, runId: string, job
 	if (!run.pending) state.updateRun(run.id, { pending });
 	await applyIntegration(cwd, patch, pending);
 	const accepted = state.updateRun(run.id, { pending: undefined, integrated: pending.after });
-	await git.releaseWorktree(await factory.repositoryRoot(), accepted);
+	await git.releaseWorktree(await factory.repositoryRoot(), state.directory, accepted);
 	return pending.after;
 }
 
@@ -303,7 +303,9 @@ async function checkTree(
 		throw error;
 	}
 	const before = await git.workingTree(cwd);
+	const started = Date.now();
 	const { code, stdout, stderr, killed, truncated } = await factory.host.verify(cwd, command, signal);
+	const durationMs = Math.max(0, Date.now() - started);
 	const after = await git.workingTree(cwd);
 	// A closed branch or cancelled child can no longer publish evidence.
 	factory.requireJobAction(actor, "verify");
@@ -323,7 +325,7 @@ async function checkTree(
 		summary,
 		tree: before,
 	});
-	const check = { command, tree: before, exitCode: code, passed, evidence, workVersion: version };
+	const check = { command, tree: before, exitCode: code, passed, evidence, workVersion: version, durationMs };
 	if (actor === LEAD) {
 		const current = state.job(job);
 		state.saveJob({ ...current, check });

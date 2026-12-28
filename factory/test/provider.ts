@@ -31,7 +31,13 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 	const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
 		fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 	const mode = process.env.FACTORY_TEST_CASE;
-	if (mode === "live-edit") {
+	if (mode === "intake") {
+		faux.setResponses([
+			call("inspect", { filter: "work" }),
+			fauxAssistantMessage("Replanned."),
+			fauxAssistantMessage("Follow-up received."),
+		]);
+	} else if (mode === "live-edit") {
 		const step: FauxResponseFactory = (ctx) => {
 			const last = ctx.messages.at(-1);
 			const value = text(last);
@@ -43,7 +49,12 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 			if (value.includes("Start editing")) {
 				if (pi.getActiveTools().some((tool) => ["write", "edit", "bash"].includes(tool)))
 					return fauxAssistantMessage("Leaked tool");
-				return call("job", { action: "create", objective: "Live edit" });
+				return call("job", {
+					action: "create",
+					objective: "Live edit",
+					workstream: "Sample delivery",
+					schedulingNote: "Start now in an independent job.",
+				});
 			}
 			if (last?.role === "toolResult" && last.toolName === "job" && value.includes('"branch"')) {
 				return call("delegate", {
@@ -74,15 +85,30 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 			const last = ctx.messages.at(-1);
 			const value = text(last);
 			if (hasMessage(ctx, '"assignment":', "Palette scout")) {
-				if (last?.role === "toolResult")
-					return call("submit_result", { status: "completed", summary: `Applied ${value}` });
+				// A steering message can follow the tool result before the next turn.
+				const reply = ctx.messages.findLast((m) => m.role === "toolResult" && m.toolName === "ask");
+				if (reply) return call("submit_result", { status: "completed", summary: `Applied ${text(reply)}` });
 				return call("ask", { question: "Change palette?" });
 			}
 			if (!getCurrentSystemPrompt(ctx.messages)?.includes("Factory lead."))
 				return fauxAssistantMessage("Compacted a waiting palette request.");
 			if (value.includes("Applied green")) return fauxAssistantMessage("Confirmed palette.");
 			if (value.includes("Factory update.") && value.includes("Change palette?")) {
-				return call("ask", { question: "Change palette?", ids: [/run-[\w-]+/.exec(value)?.[0] ?? ""] });
+				return call("ask", {
+					question: "Change palette?",
+					context: "The new dashboard needs an accent for selected items. Green already marks successful checks.",
+					choices: [
+						{
+							label: "blue",
+							pros: "Keeps selection distinct from success.",
+							cons: "Adds a second accent color.",
+						},
+						{ label: "green", pros: "Uses the current brand palette.", cons: "May look like a passed check." },
+					],
+					recommendation: "blue",
+					rationale: "People need to distinguish selected tasks from completed ones at a glance.",
+					ids: [/run-[\w-]+/.exec(value)?.[0] ?? ""],
+				});
 			}
 			if (value.includes("Second request")) return fauxAssistantMessage("Independent answer.");
 			if (value.includes("Start scout"))

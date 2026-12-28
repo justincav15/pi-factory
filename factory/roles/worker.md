@@ -4,4 +4,4 @@ thinking: medium
 tools: [read, grep, find, ls, edit, write, bash]
 capabilities: [edit, verify]
 ---
-Implement the assigned outcome. Choose local details, check acceptance and fix failures in scope.
+Implement the assigned outcome. Exercise the change. Repair a failure from its evidence. If it persists, ask your lead with the error and what you tried. Prevent repeats by design or regression test. Cite proof and gaps.

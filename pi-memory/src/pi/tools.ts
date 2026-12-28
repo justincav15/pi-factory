@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import type { Reader } from "../domain.ts";
 import type { Host } from "../host.ts";
 import { readText, searchText } from "../recall.ts";
+import { sources, sourceText } from "./sources.ts";
 
 export const toolNames = ["memory_search", "memory_read"];
 
@@ -27,13 +28,26 @@ export function memoryTools(current: () => Lookup | undefined, child = false): T
 			label: "Search memory",
 			description: child
 				? "Search assignment memory by keyword."
-				: "Search remembered topics and skills by keyword. The lead may set episodes=true for past session excerpts.",
+				: "Search remembered topics and skills by keyword. Set episodes=true for excerpts or sources=true to search complete captured turns.",
 			parameters: Type.Object({
 				query: Type.String({ minLength: 1, maxLength: 200 }),
-				...(child ? {} : { episodes: Type.Optional(Type.Boolean()) }),
+				...(child
+					? {}
+					: {
+							episodes: Type.Optional(Type.Boolean()),
+							sources: Type.Optional(Type.Boolean()),
+							offset: Type.Optional(Type.Integer({ minimum: 0 })),
+						}),
 			}),
 			async execute(_call, params) {
 				const { host, reader } = lookup();
+				if (!child && !reader.childIds && params.sources) {
+					const hits = sources(host, params.query, Number(params.offset ?? 0), 12);
+					return text(
+						hits.map((e) => `${e.id.replace("episode/", "source/")} — ${e.summary}`).join("\n") ||
+							"No matching sources.",
+					);
+				}
 				return text(searchText(host.store, reader, params.query, params.episodes ? "episodes" : "documents"));
 			},
 		}),
@@ -42,10 +56,15 @@ export function memoryTools(current: () => Lookup | undefined, child = false): T
 			label: "Read memory",
 			description: child
 				? "Read assignment memory by exact ID."
-				: "Read a remembered topic, playbook or authorized episode excerpt by its exact ID.",
-			parameters: Type.Object({ id: Type.String({ minLength: 1, maxLength: 100 }) }),
+				: "Read a remembered topic, playbook or authorized episode excerpt by its exact ID. Read source/ IDs in 4000-character pages using offset.",
+			parameters: Type.Object({
+				id: Type.String({ minLength: 1, maxLength: 100 }),
+				...(child ? {} : { offset: Type.Optional(Type.Integer({ minimum: 0 })) }),
+			}),
 			async execute(_call, params) {
 				const { host, reader, used } = lookup();
+				if (!child && !reader.childIds && params.id.startsWith("source/"))
+					return text(sourceText(host, params.id, Number(params.offset ?? 0)));
 				return text(readText(host.store, reader, params.id, used));
 			},
 		}),

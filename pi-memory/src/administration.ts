@@ -7,10 +7,19 @@ import type { Repository } from "./storage/repository.ts";
 type Edit = "remember" | "correct" | "approve" | "retire" | "rollback" | "share" | "forget";
 
 /** Save a manual decision and its primary selection atomically. A forget removes the entire history. */
-export function edit(store: Repository, project: string, command: Edit, ref: string, input: string): string {
+export function edit(
+	store: Repository,
+	project: string,
+	command: Edit,
+	ref: string,
+	input: string,
+	expectedRevision?: number,
+): string {
 	return store.write(() => {
 		const { scope, id } = target(project, ref);
 		const previous = store.current(scope, id);
+		if (expectedRevision !== undefined && previous?.revision !== expectedRevision)
+			throw new Error("Memory changed elsewhere. Reload and review the latest revision.");
 		if (command === "forget") return forget(store, scope, id, previous);
 		if (!validId(id)) throw new Error("Provide a short lowercase identifier with letters, digits and hyphens.");
 

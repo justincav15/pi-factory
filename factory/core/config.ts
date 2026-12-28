@@ -7,10 +7,14 @@ import { readMarkdown } from "./markdown.ts";
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export const workspaceToolNames = ["read", "grep", "find", "ls", "edit", "write", "bash"];
-const capabilities = ["delegate", "edit", "verify", "research"] as const;
+export const capabilities = ["delegate", "edit", "verify", "research"] as const;
 export type Capability = (typeof capabilities)[number];
 
 export interface AgentProfile {
+	team?: string;
+	/** Explicit exceptions to a team lead's own group. */
+	alsoCalls?: string[];
+	purpose?: string;
 	model: string;
 	thinking: ThinkingLevel;
 	instructions: string;
@@ -33,7 +37,7 @@ export interface FactoryConfig {
 	shared: string[];
 }
 
-const profileFields = ["model", "thinking", "instructions", "tools", "capabilities"];
+const profileFields = ["model", "thinking", "instructions", "tools", "capabilities", "team", "alsoCalls", "purpose"];
 
 /** One markdown file per role: settings in frontmatter, instructions before any `##` prompt section. */
 export function loadRoles(dir: string): Profiles {
@@ -58,14 +62,15 @@ export const defaultVerifyTimeoutMinutes = 30;
 
 export function loadConfig(dir: string): FactoryConfig {
 	const path = join(dir, "factory.json");
+	return parseConfig(existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {}, path);
+}
+
+export function parseConfig(input: unknown, path = "factory.json"): FactoryConfig {
 	const config: FactoryConfig = {
 		profiles: structuredClone(defaultProfiles),
 		shared: [...defaultShared],
 		verifyTimeoutMinutes: defaultVerifyTimeoutMinutes,
 	};
-	if (!existsSync(path)) return config;
-
-	const input: unknown = JSON.parse(readFileSync(path, "utf8"));
 	if (!isRecord(input)) throw new Error(`${path} must contain an object.`);
 	for (const field of Object.keys(input)) {
 		if (
@@ -125,6 +130,12 @@ export function loadConfig(dir: string): FactoryConfig {
 			config.profiles[name] = parseProfile(name, spec, path);
 		}
 	}
+	for (const [name, profile] of Object.entries(config.profiles)) {
+		for (const target of profile.alsoCalls ?? []) {
+			if (target === "lead" || !Object.hasOwn(config.profiles, target))
+				throw new Error(`Invalid assignment target ${target} for ${name}.`);
+		}
+	}
 	if (input.shared !== undefined) {
 		const { shared } = input;
 		if (!Array.isArray(shared) || !shared.every((item) => typeof item === "string" && isRelative(item)))
@@ -168,7 +179,17 @@ function validateProfile(name: string, fields: Record<string, unknown>, path: st
 	for (const field of Object.keys(fields)) {
 		if (!profileFields.includes(field)) throw new Error(`Unknown profile field ${name}.${field} in ${path}`);
 	}
-	const { model, thinking, instructions, tools, capabilities: granted } = fields;
+	const { model, thinking, instructions, tools, capabilities: granted, team, alsoCalls, purpose } = fields;
+	for (const key of ["team", "purpose"]) {
+		const value = fields[key];
+		if (
+			value !== undefined &&
+			(typeof value !== "string" || !value.trim() || value.length > 120 || /[\r\n]/.test(value))
+		)
+			throw new Error(`Invalid ${name}.${key} in ${path}`);
+	}
+	if (alsoCalls !== undefined && (!Array.isArray(alsoCalls) || !alsoCalls.every((v) => typeof v === "string")))
+		throw new Error(`Invalid ${name}.alsoCalls in ${path}`);
 	if (typeof model !== "string" || !isModelName(model))
 		throw new Error(`Invalid ${name}.model in ${path}. Use provider/model.`);
 	if (!isChoice(thinking, THINKING_LEVELS)) throw new Error(`Invalid ${name}.thinking in ${path}`);
@@ -177,5 +198,14 @@ function validateProfile(name: string, fields: Record<string, unknown>, path: st
 		throw new Error(`Invalid ${name}.tools in ${path}`);
 	if (!Array.isArray(granted) || !granted.every((item) => isChoice(item, capabilities)))
 		throw new Error(`Invalid ${name}.capabilities in ${path}`);
-	return { model, thinking, instructions, tools: [...tools], capabilities: [...granted] };
+	return {
+		model,
+		thinking,
+		instructions,
+		tools: [...tools],
+		capabilities: [...granted],
+		...(typeof team === "string" && { team }),
+		...(typeof purpose === "string" && { purpose }),
+		...(alsoCalls && { alsoCalls: [...alsoCalls] }),
+	};
 }

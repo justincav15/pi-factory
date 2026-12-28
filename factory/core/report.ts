@@ -1,13 +1,15 @@
 // Derive a job or whole-session report from the lead's measured usage and the latest state of each run.
 import { assertWorkspace, workingTree } from "../workspace/git.ts";
-import { type Job, patchDisposition, runStatus } from "./contracts.ts";
+import { currentInputs, type Job, LEAD, patchDisposition, type Run, runStatus } from "./contracts.ts";
+import { isReview, type Measurements } from "./measurements.ts";
 import type { SessionState } from "./state.ts";
-import { jobWork, workVersion } from "./work.ts";
+import { workVersion } from "./work.ts";
 
 export type FactoryReport = Awaited<ReturnType<typeof buildReport>>;
 
 /** The root's own usage. Only the host can measure it, because the host runs the root conversation. */
 export interface LeadMeasure {
+	samples: ReturnType<Measurements["summary"]>;
 	elapsedMs: number | null;
 	peakConcurrency: number;
 	verificationFailures: number;
@@ -26,9 +28,22 @@ export interface LeadMeasure {
 }
 
 /** An omitted job ID includes planning and investigation outside a job. */
-export async function buildReport(
+export async function buildReport(state: SessionState, measure: LeadMeasure, jobId?: string, now = Date.now()) {
+	const job = jobId ? state.job(jobId) : undefined;
+	return {
+		...reportTotals(state, measure, jobId, now),
+		verification: job && {
+			status: await verificationStatus(job, state),
+			evidence: job.check?.evidence,
+			tree: job.check?.tree,
+		},
+	};
+}
+
+/** Safe to compute for a live view. Never run a command or read worktrees while observing. */
+export function reportTotals(
 	state: SessionState,
-	{ lead, elapsedMs, peakConcurrency, verificationFailures, usage, sharedLead }: LeadMeasure,
+	{ lead, elapsedMs, peakConcurrency, verificationFailures, usage, sharedLead, samples }: LeadMeasure,
 	jobId?: string,
 	now = Date.now(),
 ) {
@@ -47,12 +62,43 @@ export async function buildReport(
 	let readOnlyCost = 0;
 	let childCompactions = 0;
 	let failedCost = 0;
+	let reworkCost = 0;
+	let reworkPriced = true;
+	let failedPriced = true;
+	let reviews = 0;
+	let findings = 0;
+	let executionMs = 0;
+	let unpriced = samples.unpriced.has(LEAD) || (lead.tokens > 0 && !lead.cost);
+	const byWork = new Map<string, Run[]>();
+	const replacements = new Set<string>();
 
 	// Each run already contains its own usage, excluding descendants. Never add the Pi receipts again.
 	for (const run of state.runs.values()) {
 		if (jobId && (run.job ?? (run.work && state.item(run.work).job)) !== jobId) continue;
+		if (run.work) {
+			const group = byWork.get(run.work) ?? [];
+			group.push(run);
+			byWork.set(run.work, group);
+		}
+		if (isReview(run) && run.result) {
+			reviews++;
+			findings += run.result.findings.length;
+		}
+		const priced = !(samples.unpriced.has(run.id) || (run.tokens > 0 && run.cost === 0));
+		// Runs enter the journal parent first. Include nested work on an explicit replacement exactly once.
+		if (run.assignment.reassigns || replacements.has(run.parent)) {
+			replacements.add(run.id);
+			reworkCost += run.cost;
+			reworkPriced &&= priced;
+		}
+		unpriced ||= !priced;
+		const executing = samples.execution.get(run.id) ?? 0;
+		executionMs += executing;
 		if (run.assignment.workspace === "read") readOnlyCost += run.cost;
-		if (run.result && run.result.status !== "completed") failedCost += run.cost;
+		if (run.result && run.result.status !== "completed") {
+			failedCost += run.cost;
+			failedPriced &&= priced;
+		}
 		childCompactions += run.compactions ?? 0;
 		delegatedTokens += run.tokens;
 		delegatedCost += run.cost;
@@ -73,6 +119,16 @@ export async function buildReport(
 			id: run.id,
 			parent: run.parent,
 			job: run.job,
+			work: run.work,
+			batch: run.batch,
+			notify: run.notify,
+			started: run.started,
+			ended: run.ended,
+			executionMs: executing,
+			review: isReview(run),
+			findings: run.result?.findings.length ?? 0,
+			inputs: currentInputs(run),
+			priced,
 			profile: run.assignment.profile,
 			model: run.profile.model,
 			thinking: run.profile.thinking,
@@ -91,9 +147,10 @@ export async function buildReport(
 	const tokens = lead.tokens + delegatedTokens;
 	const cost = lead.cost + delegatedCost;
 	const verifiedJobs = (job ? [job] : [...state.jobs.values()]).filter((j) => j.commit && j.check?.passed);
+	const byJob = Map.groupBy(state.work.values(), (item) => item.job);
 	let outcomes = 0;
 	for (const verified of verifiedJobs) {
-		const items = jobWork(state, verified.id);
+		const items = byJob.get(verified.id) ?? [];
 		outcomes += items.length ? items.filter((w) => w.status === "done" && w.evidence).length : 1;
 	}
 	// Unbound work, such as an investigation, counts once it cites evidence.
@@ -102,7 +159,7 @@ export async function buildReport(
 	const work = [...state.work.values()]
 		.filter((w) => !jobId || w.job === jobId)
 		.map((w) => {
-			const runs = [...state.runs.values()].filter((run) => run.work === w.id);
+			const runs = byWork.get(w.id) ?? [];
 			return {
 				id: w.id,
 				objective: w.objective,
@@ -132,7 +189,7 @@ export async function buildReport(
 		failedCost,
 		verifiedJobs: verifiedJobs.length,
 		verifiedOutcomes: outcomes,
-		costPerVerifiedOutcome: outcomes ? cost / outcomes : null,
+		costPerVerifiedOutcome: outcomes && !unpriced ? cost / outcomes : null,
 		verifiedPerHour: elapsedMs ? (outcomes * 3600000) / elapsedMs : null,
 		delegatedTokens,
 		delegatedCost,
@@ -140,11 +197,59 @@ export async function buildReport(
 		reassignments,
 		questions: { children: childQuestions, user: lead.userQuestions },
 		patches,
-		verification: job && {
-			status: await verificationStatus(job, state),
-			evidence: job.check?.evidence,
-			tree: job.check?.tree,
+		metrics: {
+			...samples.stats,
+			executionMs,
+			reviews,
+			findings,
+			reworkCost,
+			reworkPriced,
+			failedPriced,
+			pricing: unpriced ? (cost ? "partial" : "unavailable") : "reported",
+			leadPriced: !samples.unpriced.has(LEAD),
 		},
+	};
+}
+
+/** Explicit allowlist. Job titles, commands, artifact contents and message text stay on the branch. */
+export function exportMetrics(state: SessionState, measure: LeadMeasure, now = Date.now()) {
+	const report = reportTotals(state, measure, undefined, now);
+	return {
+		schema: "factory.metrics.v1",
+		observedAt: now,
+		metrics: report.metrics,
+		lead: report.lead,
+		usage: report.usage,
+		agents: report.agents,
+		checks: measure.samples.checks,
+		wakes: measure.samples.wakes,
+		concurrency: measure.samples.concurrency,
+		work: report.work.map(({ id, job, status, runs, tokens, cost }) => {
+			const { request, evidence, after, priority, created, updated } = state.item(id);
+			return { id, job, status, runs, tokens, cost, request, evidence, after, priority, created, updated };
+		}),
+		decisions: [...state.decisions.values()].map(
+			({ id, work, created, resolvedAt, dismissed, supportingEvidence, evidence }) => ({
+				id,
+				work,
+				created,
+				resolvedAt,
+				dismissed,
+				supportingEvidence,
+				evidence,
+			}),
+		),
+		elapsedMs: report.elapsedMs,
+		peakConcurrency: report.peakConcurrency,
+		queueMs: report.queueMs,
+		cost: report.cost,
+		failedCost: report.failedCost,
+		delegatedCost: report.delegatedCost,
+		reassignments: report.reassignments,
+		verificationFailures: report.verificationFailures,
+		verifiedOutcomes: report.verifiedOutcomes,
+		costPerVerifiedOutcome: report.costPerVerifiedOutcome,
+		verifiedPerHour: report.verifiedPerHour,
 	};
 }
 

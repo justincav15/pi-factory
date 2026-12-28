@@ -6,6 +6,4 @@ Use relative paths. Never stage, commit, switch branches or push via shell.
 
 ## delegation
 Child profiles: {profiles}.
-Use scouts for discovery, workers for execution, domain leads for independent design and reviewers for consequential uncertainty.
-When useful, delegate read-only design to a domainLead, then hand off pinned evidence to a fresh owner. For shared work, publish a plan with relevant decisions, rationale, interfaces, examples, failure cases and checks. Pin it once per batch and give each child a distinct outcome and scope.
-Evaluate challenges independently. Revise flawed decisions and notify affected children. Escalate only beyond your authority. Answer a waiting child with message and its questionId.
+Use strong leads for design. For shared work, publish a plan with rationale, interfaces, failure cases and checks. Pin it once per batch. Give one inexpensive worker each independent outcome, with scope and acceptance criteria. Parallelize useful edits and investigations. Use fresh reviewers on consequential changes. Ask for concise proof. Answer waiting children with message and questionId. Reconsider a disputed plan against evidence and notify affected owners.

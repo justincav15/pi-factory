@@ -5,12 +5,13 @@ import * as git from "../workspace/git.ts";
 import { checkScope, normalizeScope } from "../workspace/scope.ts";
 import { type Assignment, LEAD, newId, type Run } from "./contracts.ts";
 import type { Factory } from "./factory.ts";
-import { resolveProfile } from "./permissions.ts";
+import { mayCall, resolveProfile } from "./permissions.ts";
 import { blockers, decisionRefs, jobWork } from "./work.ts";
 
 export interface Target {
 	work?: string;
 	jobId?: string;
+	notify?: Run["notify"];
 }
 export interface Prepared {
 	run: Run;
@@ -73,7 +74,13 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 		factory.requireCapability(parent, "delegate");
 		if (!assignment.objective.trim()) throw new Error("Specify a concrete objective.");
 		const { profile, workspace } = resolveProfile(factory.profiles, assignment);
-		if (workspace === "edit") factory.requireCapability(parent, "edit");
+		if (!mayCall(owner?.profile, assignment.profile, profile))
+			throw new Error("This role belongs to another team. Ask the main lead to coordinate.");
+		if (workspace === "edit") {
+			factory.requireCapability(parent, "edit");
+			if (factory.tracksWork && !work)
+				throw new Error("Live edits require a tracked task. Create work bound to a job first.");
+		}
 		if (owner?.assignment.workspace === "read" && workspace !== "read")
 			throw new Error("Read-only assignments can delegate only read-only work.");
 		if (job && parent === LEAD) factory.assertJobOpen(job, { allowFinished: true });
@@ -108,12 +115,15 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 			deferred || (factory.baseAtAdmission && workspace === "edit")
 				? undefined
 				: await baseFor(source, workspace, inputs);
+		const capabilities = factory.profiles[assignment.profile].capabilities;
 		const run: Run = {
 			work,
 			id,
 			parent,
 			job,
 			batch,
+			notify: parent === LEAD && factory.detachedLead ? target.notify : undefined,
+			review: workspace === "snapshot" || (capabilities.includes("verify") && !capabilities.includes("edit")),
 			dispatchedAt,
 			assignment: { ...assignment, scope, inputs, workspace },
 			profile,

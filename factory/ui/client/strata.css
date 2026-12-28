@@ -1,0 +1,58 @@
+/* Read the current prompt or follow a filed memory back to its captured turn. */
+.strata{flex:1;min-height:0;display:grid;grid-template-columns:clamp(160px,15vw,212px) minmax(0,1fr)}
+.strata.library{grid-template-columns:clamp(160px,15vw,212px) clamp(240px,24vw,350px) minmax(0,1fr)}
+.layers,.memory-list{border-right:1px solid var(--line);background:#151618;display:flex;flex-direction:column;padding:16px 10px;gap:4px;min-height:0}
+.layers button{justify-content:flex-start;padding:10px 12px;color:var(--soft);gap:10px}
+.layers button.selected,.context-mode .selected{color:var(--accent);background:#272b38}
+.reader,.memory-items{overflow:auto}
+.strata-pane{padding:32px clamp(22px,4vw,62px) 70px;margin:auto;max-width:940px;overflow-wrap:anywhere;line-height:1.65}
+.strata-pane h2{font-size:21px;line-height:1.35;letter-spacing:-.5px}
+.strata-pane li{color:var(--soft);margin-bottom:10px;white-space:pre-wrap}
+.strata-pane ul,.strata-pane ol{padding-left:22px}
+.strata-pane select{max-width:55%;text-overflow:ellipsis}
+.strata-pane .row{flex-wrap:wrap}
+.context-body section{padding:22px 0;border-top:1px solid var(--line)}
+.context-body h3{font-size:15px;margin:0 0 8px}
+.context-body .row small{margin-bottom:8px}
+.context-body form .row{margin-top:12px}
+.context-mode{margin:10px 0 20px}
+.prompt-block{padding:4px 0}
+.prompt-block summary{cursor:pointer;list-style:none;display:flex;gap:9px;align-items:center;color:var(--soft);font-size:13px;background:var(--layer);border:1px solid var(--line);border-radius:8px;padding:10px}
+.prompt-block[open] svg{transform:rotate(90deg)}
+.prompt-block summary small{margin-left:auto;white-space:nowrap}
+.prompt-block>small{margin:10px 0}
+.memory-text{font:inherit;font-size:13px;background:#1b1c20}
+.memory-list{padding:0;gap:0;background:var(--bg)}
+.memory-list form,.pages{display:flex;padding:12px;align-items:center;gap:5px}
+.memory-list form{border-bottom:1px solid var(--line)}
+.memory-list input{font-size:13px}
+.memory-items{flex:1;padding:6px}
+.memory-items>p{padding:0 10px}
+.memory-item{display:block;width:100%;padding:14px 12px;border-radius:8px;font-size:13px}
+.memory-item.selected{background:#242735}
+.memory-item span{display:-webkit-box;overflow:hidden;-webkit-line-clamp:3;-webkit-box-orient:vertical;margin-bottom:7px;overflow-wrap:anywhere}
+.memory-item small{font-size:11px}
+.revision{margin-bottom:22px}
+.memory-actions{margin:25px 0 16px;border-top:1px solid var(--line);padding-top:18px}
+.strata-pane textarea{margin-top:8px}
+.strata-pane .citation{white-space:normal;color:var(--blue);font-size:12px;padding-inline:6px}
+.source-message{padding:18px 0 6px;border-top:1px solid var(--line)}
+.source-head{justify-content:space-between}
+.source-message .prose{color:var(--text);white-space:pre-wrap}
+.strata mark{color:#ffdfa6;background:#564425}
+.strata .list-back{display:none}
+@media(max-width:850px){
+ .strata,.strata.library{display:flex;flex-direction:column}
+ .layers{flex-direction:row;padding:7px;border-bottom:1px solid var(--line);border-right:none;overflow:auto;flex:none}
+ .layers button{flex:1;justify-content:center;padding:7px 5px;font-size:12px}
+ .memory-list{flex:1;border-right:0}
+ .library.reading .memory-list,.library:not(.reading) .reader{display:none}
+ .strata .list-back{display:inline-flex;margin-bottom:12px}
+ .strata-pane{padding:20px 16px 40px}
+ .strata-pane h2{font-size:18px}
+ .context-select select{max-width:100%}
+}
+@media(max-width:520px){.layers button svg{display:none}.memory-list input{font-size:16px}.context-select select{width:100%}}
+.source-link{width:100%;justify-content:flex-start;gap:11px;border-radius:8px;color:var(--blue);text-align:left;font-size:13px;padding:10px}
+.source-link span{overflow-wrap:anywhere}
+.source-link svg:last-child{margin-left:auto}

@@ -1,8 +1,10 @@
 // One Factory lives for one Pi session branch. Only live tasks carry promises, abort controllers and open questions.
+
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import * as git from "../workspace/git.ts";
 import { assignmentBatch, type Prepared, type Target } from "./assignments.ts";
+import { AutomaticCleanup } from "./cleanup.ts";
 import type { Capability, FactoryConfig, Profiles } from "./config.ts";
 import {
 	type AgentResult,
@@ -23,7 +25,7 @@ import { allowedJobActions, type JobAction } from "./permissions.ts";
 import { ChildSlots } from "./scheduling.ts";
 import type { SessionState } from "./state.ts";
 import { brief, type RunSummary, summarizeRun } from "./views.ts";
-import { WorkCoordinator, workVersion } from "./work.ts";
+import { obsoleteEdit, WorkCoordinator, workVersion } from "./work.ts";
 
 export interface RunControl {
 	signal: AbortSignal;
@@ -44,6 +46,7 @@ export interface CommandResult {
 /** The host supplies these effects: Pi today, another runtime later. Tests replace them without a model. */
 export interface FactoryHost {
 	live?: boolean;
+	onCleanup?: () => void;
 	onJournalError?: (error: unknown) => void;
 	execute: (factory: Factory, run: Run, control: RunControl) => Promise<AgentResult>;
 	verify: (cwd: string, command: string, signal?: AbortSignal) => Promise<CommandResult>;
@@ -80,6 +83,7 @@ export class Factory {
 	private readonly cwd: string;
 	readonly slots: ChildSlots;
 	readonly operations: JobOperations;
+	readonly cleanup = new AutomaticCleanup(this);
 	readonly work: WorkCoordinator;
 	readonly config: FactoryConfig;
 	private readonly checks: Record<string, string>;
@@ -97,8 +101,8 @@ export class Factory {
 		this.config = config;
 		this.operations = new JobOperations(state, host.onJournalError);
 		this.work = new WorkCoordinator(this);
-		// A detached lead keeps dispatching, so bound the tree by default.
-		this.slots = new ChildSlots(state, config.maxConcurrentChildren ?? (host.live ? 4 : undefined));
+		// The lead decides how much to dispatch. Only an explicit operator limit caps execution.
+		this.slots = new ChildSlots(state, config.maxConcurrentChildren);
 		this.checks = config.requiredChecks ?? {};
 		this.profiles = config.profiles;
 		this.sharedPatterns = config.shared;
@@ -214,6 +218,7 @@ export class Factory {
 		}
 		if (!jobId && access === "read") return this.repositoryRoot();
 		if (!jobId) throw new Error("Create or select a job first.");
+		await this.cleanup.beforeAccess();
 		const job = this.state.job(jobId);
 		if (job.commit && !existsSync(job.cwd)) await this.restore(job);
 		await git.assertWorkspace(job.cwd, job.branch);
@@ -289,7 +294,7 @@ export class Factory {
 	private async start({ run: prepared, open }: Prepared, signal?: AbortSignal) {
 		const { parent } = prepared;
 		const run: Run =
-			this.slots.limit !== undefined
+			this.slots.limit !== undefined || (this.tracksWork && prepared.work)
 				? { ...prepared, phase: "queued", queuedAt: Date.now() }
 				: { ...prepared, phase: "running" };
 		try {
@@ -309,7 +314,7 @@ export class Factory {
 			}
 			this.state.startRun(run);
 		} catch (error) {
-			await git.releaseWorktree(await this.repositoryRoot(), run);
+			await git.releaseWorktree(await this.repositoryRoot(), this.state.directory, run);
 			throw error;
 		}
 		const controller = new AbortController();
@@ -338,17 +343,34 @@ export class Factory {
 	private async execute(run: Run, control: RunControl, open?: Prepared["open"]) {
 		let result: AgentResult;
 		let candidate: Candidate | undefined;
+		let obsolete: string | undefined;
+		// Only check first admission. A returning worker may already have changes to reconcile.
+		const check = () =>
+			this.tracksWork && run.assignment.workspace === "edit"
+				? obsoleteEdit(this.state, this.state.run(run.id))
+				: undefined;
 		try {
 			await this.slots.enter(run.id, control.signal);
 			control.signal.throwIfAborted();
-			if (open) run = await open();
-			control.signal.throwIfAborted();
-			result = await this.host.execute(this, this.state.run(run.id), control);
-			control.signal.throwIfAborted();
-			const task = this.liveTask(run.id);
-			task.finishing = true;
-			if (result.status === "completed") candidate = await captureCandidate(this, run);
-			control.signal.throwIfAborted();
+			obsolete = check();
+			if (!obsolete && open) {
+				run = await open();
+				control.signal.throwIfAborted();
+				obsolete = check();
+			}
+			if (obsolete) {
+				this.liveTask(run.id).finishing = true;
+				result = agentResult(
+					"cancelled",
+					`Skipped before execution. ${obsolete}. Inspect ${run.work} and reassign if needed.`,
+				);
+			} else {
+				result = await this.host.execute(this, this.state.run(run.id), control);
+				control.signal.throwIfAborted();
+				this.liveTask(run.id).finishing = true;
+				if (result.status === "completed") candidate = await captureCandidate(this, run);
+				control.signal.throwIfAborted();
+			}
 		} catch (error) {
 			result = control.signal.aborted
 				? agentResult("cancelled", "Cancelled by parent.")
@@ -366,8 +388,11 @@ export class Factory {
 			ended: Date.now(),
 			candidate: reported.status === "completed" ? candidate : undefined,
 		});
-		if (reported.status === "completed" && !candidate)
-			await git.releaseWorktree(await this.repositoryRoot(), completed);
+		if (
+			(reported.status === "completed" && !candidate) ||
+			(obsolete && completed.base && reported.status === "cancelled")
+		)
+			await git.releaseWorktree(await this.repositoryRoot(), this.state.directory, completed);
 	}
 
 	private saveReport(run: Run, result: AgentResult): AgentResult {
@@ -619,5 +644,6 @@ export class Factory {
 	async close() {
 		this.closed = true;
 		await Promise.all([this.cancelChildren(LEAD), this.operations.close()]);
+		await this.cleanup.request(true);
 	}
 }

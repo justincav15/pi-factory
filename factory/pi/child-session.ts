@@ -18,6 +18,7 @@ import {
 import { type AgentResult, agentResult, type Run } from "../core/contracts.ts";
 import type { Factory, FactoryHost, RunControl } from "../core/factory.ts";
 import { brief, digest } from "../core/views.ts";
+import type { FactoryObserver } from "../index.ts";
 import * as git from "../workspace/git.ts";
 import { outsideScope } from "../workspace/scope.ts";
 import { assignmentPrompt, childInstructions, projectMessages, type ResultSubmission, resultTool } from "./context.ts";
@@ -32,6 +33,8 @@ export function childRunner(
 	usage: (record: UsageRecord) => void,
 	events?: EventBus,
 	compaction?: ReturnType<SettingsManager["getSettings"]>["compaction"],
+	observe?: FactoryObserver["child"],
+	observePrompt?: FactoryObserver["prompt"],
 ): FactoryHost["execute"] {
 	let shared: Promise<ModelRuntime> | undefined;
 	return async (factory, run, control) => {
@@ -85,7 +88,16 @@ export function childRunner(
 			sessionManager,
 			tools: customTools.map((tool) => tool.name),
 			customTools,
-			resourceLoader: await resources(factory, run, agentDir, settingsManager, trusted, instructions, extra),
+			resourceLoader: await resources(
+				factory,
+				run,
+				agentDir,
+				settingsManager,
+				trusted,
+				instructions,
+				extra,
+				observePrompt,
+			),
 			settingsManager,
 		});
 		const abort = () => {
@@ -103,6 +115,7 @@ export function childRunner(
 			for (const message of control.steering.splice(0)) await session.steer(message);
 			factory.state.updateRun(run.id, { trace: session.sessionFile });
 			recordUsage(session, factory, run, usage);
+			if (observe) session.subscribe((event) => observe(run.id, event));
 			return await promptUntilSettled(session, factory, run, control, submission);
 		} finally {
 			control.signal.removeEventListener("abort", abort);
@@ -208,6 +221,7 @@ async function resources(
 	trusted: boolean,
 	instructions: string,
 	extra: (string | (() => string))[],
+	observePrompt?: FactoryObserver["prompt"],
 ) {
 	const file = join(run.cwd, "AGENTS.md");
 	const agentsFiles = trusted && existsSync(file) ? [{ path: file, content: readFileSync(file, "utf8") }] : [];
@@ -224,14 +238,20 @@ async function resources(
 		extensionFactories: [
 			(api) => {
 				// Project contributed context only on outgoing requests, never into the saved trace.
-				if (extra.length)
+				if (extra.length || observePrompt)
 					api.on("context_with_system", (event) => {
 						const primary = extra
 							.map((item) => (typeof item === "function" ? item() : item))
 							.filter(Boolean)
 							.join("\n\n");
-						if (!primary) return;
 						const [head, ...rest] = event.messages;
+						if (head?.role === "system")
+							observePrompt?.(
+								run.id,
+								{ ...head, sections: { ...head.sections, ...(primary ? { factory_context: primary } : {}) } },
+								agentsFiles,
+							);
+						if (!primary) return;
 						if (head?.role === "system")
 							return {
 								messages: [{ ...head, sections: { ...head.sections, factory_context: primary } }, ...rest],

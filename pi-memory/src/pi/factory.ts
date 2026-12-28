@@ -95,15 +95,18 @@ export function connectFactory(
 		const chat = data.live ? undefined : active();
 		const host = live?.host ?? chat?.host;
 		if (!host) return;
-		const { project, store } = host;
-		// Keep both objective and paths represented in the twelve-term FTS query.
-		const terms = (value: string) => [...new Set(value.toLowerCase().match(/[\p{L}\p{N}_]+/gu))];
-		const objective = terms(data.objective);
-		const query = [...new Set([...objective.slice(0, 8), ...terms(data.scope.join(" ")), ...objective.slice(8)])];
-		const keys = store.search({ project }, query.join(" "), "project");
-		if (!keys.length) return;
-		const lookup = { host, reader: { project, childIds: new Set(keys) }, used: chat?.turn.used ?? new Set<string>() };
+		const reader = assignmentReader(host, data);
+		if (!reader.childIds.size) return;
+		const lookup = { host, reader, used: chat?.turn.used ?? new Set<string>() };
 		const current = () => ((live ? session() === live : chat && active()?.turn === chat.turn) ? lookup : undefined);
 		data.add(memoryTools(current, true), () => (current() ? primaryText(host, lookup.reader) : ""));
 	});
+}
+
+// The operator preview and dispatch must select the same bounded set of project publications.
+export function assignmentReader({ project, store }: Host, data: Pick<Child, "objective" | "scope">) {
+	const terms = (value: string) => [...new Set(value.toLowerCase().match(/[\p{L}\p{N}_]+/gu))];
+	const objective = terms(data.objective);
+	const query = [...new Set([...objective.slice(0, 8), ...terms(data.scope.join(" ")), ...objective.slice(8)])];
+	return { project, childIds: new Set(store.search({ project }, query.join(" "), "project")) };
 }

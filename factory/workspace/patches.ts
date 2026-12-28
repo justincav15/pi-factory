@@ -63,3 +63,34 @@ export async function applyIntegration(cwd: string, patch: string | Buffer, { be
 	if ((await workingTree(cwd)) !== after)
 		throw new Error("Integration needs manual reconciliation. The worktree and candidate were retained.");
 }
+
+/** Advisory only. A removed assertion or changed runner deserves inspection, even when the suite passes. */
+export async function checkChanges(cwd: string, base: string, tree: string, paths: string[]) {
+	const checks = new Set(
+		paths.filter((path) =>
+			/(^|\/)(__tests__|tests?|specs?|\.github\/workflows|ci)\/|(^|\/)(check|verify|test|lint|pytest|vitest|jest)([.-]|$)|[._-](test|spec)\.|(^|\/)test_/i.test(
+				path,
+			),
+		),
+	);
+	if (!checks.size) return;
+	const stats = await gitBytes(cwd, [
+		"diff",
+		"--numstat",
+		"-z",
+		"--no-renames",
+		"--no-ext-diff",
+		"--no-textconv",
+		base,
+		tree,
+		"--",
+	]);
+	return stats
+		.toString("utf8")
+		.split("\0")
+		.flatMap((row) => {
+			const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(row);
+			if (!match || !checks.has(match[3])) return [];
+			return [{ path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0 }];
+		});
+}

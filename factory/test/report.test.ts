@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import { agentResult, LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
-import { formatReport, reportFor } from "../pi/report.ts";
+import { exportMetrics } from "../core/report.ts";
+import { formatReport, measureLead, reportFor } from "../pi/report.ts";
 import { fixture } from "./fixture.ts";
 
 function reply(tokens: number, action?: string) {
@@ -174,6 +175,7 @@ test("session costs retain planning, failed attempts and shared lead usage exact
 	assert.equal(all.verifiedJobs, 1);
 	assert.equal(all.verifiedOutcomes, 1);
 	assert.equal(all.costPerVerifiedOutcome, 2.75);
+	assert.match(formatReport(all), /1 verified task · \$2\.75.*per verified task/);
 	assert.equal(all.readOnlyCost, 1);
 	assert.equal(all.failedCost, 0.5);
 	assert.equal(all.usage.cacheRead, 275);
@@ -183,4 +185,81 @@ test("session costs retain planning, failed attempts and shared lead usage exact
 	assert.equal(scoped.lead.cost, 0);
 	assert.equal(scoped.agents.length, 3);
 	assert.equal(scoped.sharedLead, true);
+});
+
+test("first checks, review findings, replacements and decision latency survive replay without exposing content", async (t) => {
+	const { factory, session, host, replay, recordUsage } = await fixture(t, [], { live: true });
+	const { work } = factory;
+	const job = await jobs.create(factory, { objective: "private-brief" });
+	const item = work.create({ request: "private-request", jobId: job.id });
+	const decision = work.raise({ question: "private-question", supportingEvidence: [item.request] }, [item.id]);
+	await work.answer(decision.id, "private-answer");
+	host.execute = async (f, r) => {
+		const { usage } = reply(10);
+		f.state.addUsage(r.id, 10, usage.cost.total);
+		recordUsage({ kind: "subagent", provider: "faux", model: "faux-1", note: r.id, usage });
+		return { ...agentResult("completed", "private-summary"), findings: ["private-finding"] };
+	};
+	const review = await factory.delegate(
+		LEAD,
+		{ profile: "reviewer", objective: "private-review", inputs: [item.request] },
+		{ work: item.id },
+	);
+	await factory.collect(LEAD);
+	const redo = await factory.delegate(
+		LEAD,
+		{ profile: "scout", objective: "private-retry", reassigns: review },
+		{ work: item.id },
+	);
+	await factory.collect(LEAD);
+	await jobs.verify(factory, LEAD, "false # private-check");
+	await jobs.verify(factory, LEAD, "true");
+	await work.amend(item.id, { request: "private-amendment" });
+	await jobs.verify(factory, LEAD, "true");
+	const branch = session.getBranch();
+	const restored = replay().state;
+	const report = await reportFor(restored, branch);
+	assert.equal(report.metrics.firstPassed, 1);
+	assert.equal(report.metrics.firstChecks, 2);
+	assert.equal(report.metrics.checks, 3);
+	assert.equal(report.metrics.reviews, 1);
+	assert.equal(report.metrics.findings, 1);
+	assert.equal(report.metrics.failuresAfterReview, 1);
+	assert.equal(report.metrics.reworkCost, 0.1);
+	assert.equal(report.metrics.decisionMs, restored.decision(decision.id).resolvedAt! - decision.created);
+	assert.ok(report.metrics.verificationMs !== null);
+	assert.equal(report.agents.find((a) => a.id === redo)?.reassigns, review);
+	const data = exportMetrics(restored, measureLead(branch, undefined, Date.now(), restored));
+	assert.equal(data.checks.length, 3);
+	assert.equal(data.agents.find((a) => a.id === review)?.review, true);
+	assert.ok(data.agents.find((a) => a.id === review)?.inputs.includes(item.request));
+	assert.equal(data.decisions[0].supportingEvidence?.[0], item.request);
+	assert.notEqual(data.decisions[0].evidence, item.request);
+	assert.doesNotMatch(JSON.stringify(data), /private-|command|summary|branch/);
+	assert.match(formatReport(report), /1\/2 job revisions/);
+});
+
+test("unpriced token usage cannot present a verified outcome as free", async (t) => {
+	const { factory, session } = await fixture(t, [], { live: true });
+	const item = factory.work.create({ request: "Investigate" });
+	const evidence = jobs.publish(factory, LEAD, {
+		kind: "report",
+		title: "Found",
+		summary: "Answer",
+		content: "Proof",
+	});
+	await factory.work.apply({ action: "complete", id: item.id, evidence });
+	const unpriced = reply(10);
+	unpriced.usage.cost.total = 0;
+	session.appendMessage(unpriced);
+	const report = await reportFor(factory.state, session.getBranch());
+	assert.equal(report.verifiedOutcomes, 1);
+	assert.equal(report.costPerVerifiedOutcome, null);
+	assert.equal(report.metrics.pricing, "unavailable");
+	assert.match(formatReport(report), /Pricing unavailable/);
+	session.appendMessage(reply(20));
+	const partial = await reportFor(factory.state, session.getBranch());
+	assert.equal(partial.metrics.pricing, "partial");
+	assert.equal(partial.cost, 0.2);
+	assert.equal(partial.costPerVerifiedOutcome, null);
 });

@@ -1,0 +1,545 @@
+<!doctype html>
+<!-- Visual walkthrough of the Factory and Pi Memory architecture. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pi-factory: architecture and memory, visually</title>
+<style>
+  :root { --fg:#1d2430; --muted:#5b6575; --bg:#fbfbfd; --card:#fff; --line:#e3e6ec; --accent:#3a63d8; --warn:#b5651d; --ok:#2e7d4f; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); }
+  header { padding:40px 24px 24px; max-width:1100px; margin:0 auto; }
+  header h1 { margin:0 0 6px; font-size:28px; }
+  header p { margin:0; color:var(--muted); }
+  nav { max-width:1100px; margin:0 auto 8px; padding:0 24px; display:flex; flex-wrap:wrap; gap:6px; }
+  nav a { font-size:13px; text-decoration:none; color:var(--accent); border:1px solid var(--line); background:var(--card); padding:3px 9px; border-radius:999px; }
+  main { max-width:1100px; margin:0 auto; padding:0 24px 80px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:22px 26px; margin:22px 0; }
+  h2 { margin:0 0 4px; font-size:21px; }
+  h2 small { font-weight:400; color:var(--muted); font-size:14px; margin-left:6px; }
+  h3 { margin:20px 0 6px; font-size:16px; }
+  p.lede { color:var(--muted); margin:0 0 14px; }
+  code { font:13px ui-monospace, SFMono-Regular, Menlo, monospace; background:#f1f3f7; padding:1px 5px; border-radius:4px; }
+  table { border-collapse:collapse; width:100%; margin:10px 0; font-size:14px; }
+  th, td { border:1px solid var(--line); padding:6px 9px; text-align:left; vertical-align:top; }
+  th { background:#f5f7fa; font-weight:600; }
+  .mermaid { margin:14px 0; text-align:center; overflow-x:auto; }
+  pre.mermaid { white-space:pre; font-size:12px; color:var(--muted); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; margin:12px 0; }
+  .tile { border:1px solid var(--line); border-radius:8px; padding:12px 14px; background:#fcfdff; }
+  .tile b { display:block; margin-bottom:4px; }
+  .tile span { color:var(--muted); font-size:14px; }
+  .callout { border-left:3px solid var(--accent); background:#f4f7ff; padding:10px 14px; border-radius:0 6px 6px 0; margin:12px 0; font-size:14px; }
+  .callout.warn { border-color:var(--warn); background:#fdf6ef; }
+  .callout.ok { border-color:var(--ok); background:#f1f9f4; }
+  ol li, ul li { margin:3px 0; }
+  .formula { font:15px ui-monospace, monospace; background:#f5f7fa; border:1px solid var(--line); padding:10px 14px; border-radius:6px; display:inline-block; }
+</style>
+</head>
+<body>
+<header>
+  <h1>pi-factory, explained visually</h1>
+  <p>How the launcher, the Factory extension and the Pi Memory extension fit together, traced from the source as of <code>d2bf644</code>.</p>
+</header>
+<nav>
+  <a href="#big">1. Big picture</a><a href="#nouns">2. Vocabulary</a><a href="#roles">3. Roles</a>
+  <a href="#flow">4. A request end to end</a><a href="#sched">5. Scheduling</a><a href="#ops">6. Job operations</a>
+  <a href="#patch">7. Patch safety</a><a href="#state">8. State and replay</a><a href="#context">9. What a model sees</a>
+  <a href="#mem">10. Memory tiers</a><a href="#capture">11. Capture</a><a href="#dream">12. Dreaming</a>
+  <a href="#recall">13. Recall</a><a href="#bridge">14. Factory and Memory</a><a href="#review">15. Review notes</a>
+</nav>
+<main>
+
+<!-- 1 -->
+<section id="big">
+  <h2>1. The big picture</h2>
+  <p class="lede">One Pi process, two independent extensions, a shared event bus. Neither extension imports the other.</p>
+  <pre class="mermaid">
+flowchart TB
+  U(["You: pi-factory"]) --> L["bin/pi-factory<br/>resolves repo path"]
+  L --> M["factory/launch.mjs"]
+  M -->|"pi-factory memory ..."| CLI["pi-memory/cli.ts<br/>admin commands, no chat"]
+  M -->|"chat"| PI["Pinned npm Pi 1.10.0<br/>--model lead.model --thinking lead.thinking"]
+  PI --> FX["Factory extension<br/>factory/index.ts"]
+  PI --> MX["Pi Memory extension<br/>pi-memory/index.ts"]
+  FX <-.->|"factory:child<br/>factory:operation<br/>factory:verification"| BUS(("Pi event bus"))
+  MX <-.-> BUS
+  FX --> FS1[("Pi session branch<br/>factory.v1 / factory.work.v1 entries")]
+  FX --> FS2[("agent-dir/factory/session-id/<br/>artifacts, traces, worktrees")]
+  MX --> DB[("agent-dir/memory/memory.sqlite<br/>queue, revisions, FTS5, dreams")]
+  T["systemd timer every 15 min"] -.->|"due.mjs: only if a project is due"| W["headless Pi worker<br/>--memory-run-due"]
+  W --> DB
+  </pre>
+  <div class="grid">
+    <div class="tile"><b>Factory</b><span>Turns one chat into a supervisor (the <i>lead</i>) that delegates to child Pi sessions, integrates their patches on a local task branch and commits only verified trees.</span></div>
+    <div class="tile"><b>Pi Memory</b><span>Captures each enabled chat turn as an <i>episode</i>, periodically "dreams" over them with a cheap model to publish attributed topics/skills, and injects a small primary section into each request.</span></div>
+    <div class="tile"><b>Boundary rule</b><span><code>core/</code> and <code>workspace/</code> import nothing from Pi. Pi-facing code lives in <code>factory/pi/</code> and <code>pi-memory/src/pi/</code>. Only Pi's public npm exports are used.</span></div>
+  </div>
+</section>
+
+<!-- 2 -->
+<section id="nouns">
+  <h2>2. Vocabulary <small>core/contracts.ts</small></h2>
+  <p class="lede">Most confusion goes away once these seven nouns are clear. Every one has an ID prefix.</p>
+  <pre class="mermaid">
+erDiagram
+  WORK_ITEM ||--o{ RUN : "drives (run.work)"
+  WORK_ITEM }o--o| JOB : "bound to (item.job)"
+  WORK_ITEM }o--o{ WORK_ITEM : "after (dependency)"
+  JOB ||--o{ RUN : "owns (run.job)"
+  JOB ||--o{ OPERATION : "serial queue"
+  RUN ||--o{ RUN : "parent / child"
+  RUN ||--o{ ARTIFACT : "publishes"
+  RUN ||--o| CANDIDATE : "offers patch"
+  DECISION }o--o{ WORK_ITEM : "blocks"
+  DECISION ||--o{ RUN : "answers questions of"
+  ARTIFACT ||--o{ ARTIFACT : "revision / inputs"
+  </pre>
+  <table>
+    <tr><th>Noun</th><th>ID</th><th>What it is</th><th>Lifetime</th></tr>
+    <tr><td><b>Work item</b></td><td><code>work-…</code></td><td>A requested outcome. Has priority (low/normal/urgent), <code>after</code> dependencies and a request artifact. Status open / deferred / done / cancelled.</td><td>Survives retries and revisions</td></tr>
+    <tr><td><b>Job</b></td><td><code>job-…</code></td><td>A local task branch + worktree. Holds the last <code>Check</code> and, once finished, the <code>commit</code>. Several work items may share one job.</td><td>Until committed (can be reopened)</td></tr>
+    <tr><td><b>Run</b></td><td><code>run-…</code></td><td>One attempt at an assignment by one child profile. Fixed parent, job, work, permissions, input pins. Ends with an <code>AgentResult</code> and maybe a <code>Candidate</code> patch.</td><td>One execution</td></tr>
+    <tr><td><b>Artifact</b></td><td><code>a-…@N</code></td><td>Immutable, revisioned evidence: plan, request, report, patch, verification output. Referenced by exact revision.</td><td>On disk forever</td></tr>
+    <tr><td><b>Decision</b></td><td><code>decision-…</code></td><td>A grouped question for the user, linking affected work and the exact waiting question IDs.</td><td>Until answered/dismissed</td></tr>
+    <tr><td><b>Operation</b></td><td><code>op-…</code></td><td>A queued job action (accept, verify, finish…) running in that job's serial chain.</td><td>queued → running → ended</td></tr>
+    <tr><td><b>Assignment</b></td><td>(inside a run)</td><td>The brief: profile, objective, inputs, scope, acceptance, constraints, workspace mode.</td><td>Fixed at run start</td></tr>
+  </table>
+</section>
+
+<!-- 3 -->
+<section id="roles">
+  <h2>3. Roles and permissions <small>roles/*.md, core/permissions.ts</small></h2>
+  <p class="lede">A profile = model + thinking + tools + capabilities. Workspace mode then <i>removes</i> capabilities. Nothing can add one.</p>
+  <pre class="mermaid">
+flowchart TB
+  LEAD["lead (root)<br/>gpt-6.3-astra · high<br/>all job actions · work tool"]
+  DL["domainLead<br/>gpt-6.2-sol · high<br/>delegate + edit + verify"]
+  W1["worker<br/>gpt-6.1-sol · medium<br/>edit + verify"]
+  W2["worker"]
+  SC["scout<br/>gpt-6.1-terra · low<br/>read-only + research"]
+  RV["reviewer<br/>gpt-6.2-sol · high<br/>read-only, verify in snapshot"]
+  LEAD --> DL
+  LEAD --> SC
+  LEAD --> RV
+  DL --> W1
+  DL --> W2
+  </pre>
+  <table>
+    <tr><th>Capability</th><th>Unlocks</th></tr>
+    <tr><td><code>delegate</code></td><td><code>delegate</code>, <code>await_results</code>, <code>message</code>, <code>cancel</code>; with <code>edit</code>, accept/reject patches</td></tr>
+    <tr><td><code>edit</code></td><td><code>write</code>, <code>edit</code>, <code>bash</code>, job <code>snapshot</code>; lead-only create/finish/reopen/init</td></tr>
+    <tr><td><code>verify</code></td><td><code>bash</code> and job <code>verify</code></td></tr>
+    <tr><td><code>research</code></td><td><code>research</code> tool against configured HTTPS endpoints (read-only assignments only)</td></tr>
+  </table>
+  <pre class="mermaid">
+flowchart LR
+  P["Profile capabilities"] --> R{"workspace mode<br/>resolveProfile()"}
+  R -->|read| RD["drop edit, verify<br/>shares parent dir, no shell"]
+  R -->|snapshot| SN["drop edit, research<br/>detached worktree, can run checks,<br/>cannot offer a patch"]
+  R -->|edit| ED["drop research<br/>private worktree, may offer a candidate"]
+  </pre>
+  <div class="callout">The <code>lead</code> profile is reserved for the root; assignments cannot override model or thinking. Only the operator (you, in <code>factory.json</code>) picks child models.</div>
+</section>
+
+<!-- 4 -->
+<section id="flow">
+  <h2>4. One request, end to end (live mode)</h2>
+  <p class="lede">Live mode (TUI/RPC default): the lead returns to you right after dispatching. Children report back through batched notifications.</p>
+  <pre class="mermaid">
+sequenceDiagram
+  autonumber
+  actor You
+  participant Lead as Lead (root Pi turn)
+  participant Work as WorkCoordinator
+  participant F as Factory
+  participant Slots as ChildSlots
+  participant Child as Child Pi session
+  participant Ops as JobOperations
+  participant Git
+  You->>Lead: "Fix pagination for empty pages"
+  Lead->>Work: work create (request artifact)
+  Lead->>Ops: job create → branch + worktree from HEAD
+  Lead->>F: delegate [worker A, worker B] inputs a-plan@1
+  F-->>Lead: run IDs immediately
+  Lead-->>You: "Dispatched run-A, run-B"
+  F->>Slots: enter(run) (queued until eligible + free slot)
+  Slots->>Git: private worktree at admission (baseAtAdmission)
+  Slots->>Child: createAgentSession(role, assignment, pinned inputs)
+  Child->>Child: read / edit / bash inside scope
+  opt needs a decision
+    Child->>F: ask(question) → slot released while waiting
+    F-->>Lead: notification (75 ms batch) wakes lead
+    Lead->>F: message(questionId, answer) or escalate to You
+  end
+  Child->>F: submit_result
+  F->>Git: captureCandidate (diff vs base) → patch artifact
+  F-->>Lead: factory.results follow-up turn
+  Lead->>Ops: job accept [run-A, run-B] + command
+  Ops->>Git: prepareIntegration (private index), apply, record trees
+  Ops->>Git: run check, require exit 0 and unchanged tree
+  Lead->>Ops: job finish
+  Ops->>Git: commitVerifiedTree on local task branch
+  Ops-->>Lead: committed
+  Lead-->>You: branch, commit, evidence + report
+  </pre>
+  <div class="callout">Foreground mode (<code>--factory-foreground</code>, print, JSON) differs: the lead's turn blocks in <code>agent_before_settle</code> until children settle, and an ignored child question gets an "assume within scope" fallback instead of escalation.</div>
+  <h3>The five live-mode policies</h3>
+  <p><code>host.live</code> is one flag, but code reads it through named policies (grep for them):</p>
+  <table>
+    <tr><th>Policy</th><th>Meaning</th></tr>
+    <tr><td><code>detachedLead</code></td><td>Root returns after dispatch; learns of results via notifications</td></tr>
+    <tr><td><code>tracksWork</code></td><td>Work items, decisions and background operations exist</td></tr>
+    <tr><td><code>baseAtAdmission</code></td><td>An edit's worktree is created when it gets a slot, so it starts from the latest accepted tree</td></tr>
+    <tr><td><code>requiresDisposition</code></td><td>Every candidate needs explicit accept/reject before the parent can finish</td></tr>
+    <tr><td><code>escalatesQuestions</code></td><td>An ignored question moves up a level instead of getting an assumed answer</td></tr>
+  </table>
+</section>
+
+<!-- 5 -->
+<section id="sched">
+  <h2>5. Scheduling children <small>core/scheduling.ts</small></h2>
+  <p class="lede">One pool of slots for the whole tree (default 4 live). Waiting never holds a slot, so nested leads cannot deadlock.</p>
+  <pre class="mermaid">
+stateDiagram-v2
+  [*] --> queued: Factory.start (limit set)
+  [*] --> running: no limit
+  queued --> running: slot free AND eligible, highest score
+  running --> waiting: ask() or await children → slot released
+  waiting --> queued: answer / results arrive → re-enter
+  running --> [*]: result recorded, slot released, parent woken
+  </pre>
+  <p><b>Eligible</b> = work item is <code>open</code>, every <code>after</code> dependency is <code>done</code>, and (for direct lead children) no open decision blocks it.</p>
+  <p><b>Score</b> (higher wins, ties keep queue order):</p>
+  <div class="formula">priority {low:0, normal:2, urgent:4} + 1 if something depends on it + ⌊seconds queued / 30⌋</div>
+  <p>Slots subscribe to <code>work</code>, <code>decision</code> and <code>job</code> changes and reschedule once per microtask burst. Nobody schedules by hand. Priority changes never preempt a running child.</p>
+</section>
+
+<!-- 6 -->
+<section id="ops">
+  <h2>6. Job operations: one promise chain per branch <small>core/operations.ts</small></h2>
+  <p class="lede">Accept, reject, verify, snapshot, reopen and finish are queued per job. Different jobs proceed in parallel.</p>
+  <pre class="mermaid">
+flowchart LR
+  subgraph JA["job-A chain"]
+    a1["op accept"] --> a2["op verify"] --> a3["op finish"]
+  end
+  subgraph JB["job-B chain"]
+    b1["op accept"] --> b2["op verify"]
+  end
+  a2 -. "fails" .-> X["a3 is skipped:<br/>'Earlier operation failed'"]
+  </pre>
+  <ul>
+    <li>Each action checks its own preconditions <i>when it starts</i>, not when queued.</li>
+    <li>A predecessor that <b>ran and failed</b> stops queued successors. One <b>cancelled before starting</b> passes the previous outcome on.</li>
+    <li><code>finish</code> runs inside a short commit guard; nothing else can mutate that job and the commit cannot be cancelled.</li>
+    <li>Idle-branch <code>reject</code>/<code>snapshot</code> return inline and are marked <code>awaited</code>, so they raise no notification.</li>
+  </ul>
+</section>
+
+<!-- 7 -->
+<section id="patch">
+  <h2>7. Patch acceptance, verification and crash safety <small>core/jobs.ts, workspace/git.ts</small></h2>
+  <p class="lede">A candidate is integrated with a two-tree intent record written <i>before</i> the only worktree mutation.</p>
+  <pre class="mermaid">
+stateDiagram-v2
+  [*] --> unreviewed: child completes, candidate captured
+  unreviewed --> rejected: job reject(reason) — worktree kept
+  unreviewed --> pending: checks pass → save pending before and after trees
+  pending --> accepted: apply patch, tree == after → integrated
+  pending --> accepted: retry after crash: tree already == after
+  pending --> pending: retry after crash: tree == before → re-apply
+  pending --> stuck: tree is a third value → inspect manually
+  stuck --> rejected: reject abandons the pending write
+  accepted --> [*]: child worktree released
+  </pre>
+  <h3>Gates before a patch is accepted</h3>
+  <ol>
+    <li>Caller is the <b>direct parent</b>, same job, has <code>delegate</code> + <code>edit</code>.</li>
+    <li>Inputs not stale, work not cancelled, and (for the lead) all decision artifacts are pinned.</li>
+    <li>Changed paths are inside the assignment's <code>scope</code>.</li>
+    <li><code>prepareIntegration</code> rejects overlaps by testing on a private Git index.</li>
+  </ol>
+  <h3>Gates before a job can finish</h3>
+  <pre class="mermaid">
+flowchart TB
+  S["job finish"] --> C1{"required check configured<br/>for this repo root?"}
+  C1 -->|yes| C2{"last check used<br/>that exact command?"}
+  C1 -->|no| C3
+  C2 -->|no| F1["refuse"]
+  C2 -->|yes| C3{"check.passed?<br/>exit 0, tree unchanged by the command"}
+  C3 -->|no| F1
+  C3 -->|yes| C4{"children settled?<br/>no pending writes,<br/>every candidate accepted or rejected"}
+  C4 -->|no| F1
+  C4 -->|yes| C5{"workVersion unchanged?<br/>(no new amendments or answers since check)"}
+  C5 -->|no| F2["refuse: verify again"]
+  C5 -->|yes| C6{"assertReadyToFinish<br/>work reconciled, no open decision"}
+  C6 -->|no| F1
+  C6 -->|yes| OK["commitVerifiedTree<br/>re-check tree before and after commit"]
+  </pre>
+  <div class="callout">Starting a new verification <b>revokes the previous pass first</b>. A crash or failed spawn mid-check can never leave finish relying on stale evidence. Factory never merges or pushes; only the local task branch advances.</div>
+</section>
+
+<!-- 8 -->
+<section id="state">
+  <h2>8. State, journal and replay <small>core/state.ts, pi/journal.ts</small></h2>
+  <p class="lede">Factory is event-sourced into Pi's own session file. Switching Pi branches rebuilds a fresh Factory by replaying that branch.</p>
+  <pre class="mermaid">
+flowchart LR
+  subgraph Live["Live process"]
+    T["Factory.tasks<br/>promises, abort controllers,<br/>pending answers"]
+    SS["SessionState<br/>maps: jobs, runs, artifacts,<br/>work, decisions, operations"]
+  end
+  SS -- "append(Change)" --> PB[("Pi session branch<br/>custom entries<br/>factory.v1 / factory.work.v1<br/>+ usage entries kind=subagent")]
+  PB -- "journal() → reduce()" --> SS
+  SS -- "publish()" --> ART[("artifacts/ a-id@rev<br/>sha256 digest")]
+  SS -- "subscribe()" --> OBS["observers: ChildSlots,<br/>notifications, status line,<br/>memory events, reports"]
+  </pre>
+  <table>
+    <tr><th>Change kind</th><th>Entry</th><th>Note</th></tr>
+    <tr><td><code>run</code></td><td>factory.v1</td><td>Full record once when the run starts</td></tr>
+    <tr><td><code>runUpdate</code></td><td>factory.v1</td><td>Delta: <code>set</code> fields + <code>unset</code> names (newest commit)</td></tr>
+    <tr><td><code>job</code>, <code>select</code>, <code>artifact</code></td><td>factory.v1</td><td>Replace whole record</td></tr>
+    <tr><td><code>work</code>, <code>decision</code>, <code>operation</code></td><td>factory.work.v1</td><td>Replace whole record</td></tr>
+  </table>
+  <h3>What replay does after a crash or restart</h3>
+  <ul>
+    <li>Runs without a result → <b>interrupted</b> (usage reconstructed from per-inference entries). Never restarted automatically.</li>
+    <li>Queued/running operations → <b>interrupted</b>. Previously queued commands never run just because you reopened the chat.</li>
+    <li>Open work on a committed, passed job → <b>done</b> (commit reached disk before follow-up records).</li>
+    <li>Unanswered decisions stay pending; a later answer remains usable by a replacement.</li>
+  </ul>
+  <h3>On disk under <code>&lt;agent-dir&gt;/factory/&lt;session-id&gt;/</code></h3>
+  <pre class="mermaid">
+flowchart LR
+  R["session-id/"] --> A["artifacts/<br/>plans, patches, reports,<br/>verification output"]
+  R --> TR["traces/run-id/<br/>child Pi sessions"]
+  R --> WT["worktrees/"]
+  WT --> J["job-… (task branch)"]
+  WT --> RN["run-… (private, per child)"]
+  J -. "symlinks" .-> SH["shared paths e.g. node_modules<br/>from original checkout"]
+  RN -. "symlinks" .-> SH
+  </pre>
+</section>
+
+<!-- 9 -->
+<section id="context">
+  <h2>9. What reaches each model <small>pi/context.ts, pi/child-session.ts</small></h2>
+  <pre class="mermaid">
+flowchart TB
+  subgraph Root["Lead request"]
+    r1["Pi system prompt + project context<br/>AGENTS.md, APPEND_SYSTEM.md, skills"]
+    r2["Factory section (lead.md + prompts/)"]
+    r3["Memory primary section ≤ 512 tok<br/>(context_with_system, not saved)"]
+    r4["Full chat history<br/>tool output over 8,000 chars → stable head/tail preview"]
+  end
+  subgraph Child["Child request (fresh session)"]
+    c1["Role file body + prompts/child.md, shared.md"]
+    c2["Trusted workspace-root AGENTS.md only"]
+    c3["Assignment + original requirements"]
+    c4["Pinned artifact previews, 4,500 chars shared"]
+    c5["Matching memory ≤ 192 tok + restricted lookup tools"]
+  end
+  X["Not passed to children:<br/>parent history, APPEND_SYSTEM.md,<br/>user extensions, skills"]
+  </pre>
+  <p>Children end their turn with <code>submit_result</code>. A missing result or an out-of-scope edit is sent back to the <i>same</i> child for up to two repairs before the parent sees a failure.</p>
+</section>
+
+<!-- 10 -->
+<section id="mem">
+  <h2>10. Memory: three tiers <small>pi-memory/</small></h2>
+  <p class="lede">Small and trusted at the top, large and untrusted at the bottom. Only the top tier is injected automatically.</p>
+  <pre class="mermaid">
+flowchart TB
+  P["<b>Primary</b><br/>essential facts + lookup hint<br/>≤ 512 est. tokens, every request<br/>projects.essentials"]
+  K["<b>Refined: topics and skills</b><br/>attributed, revisioned documents<br/>memory_search / memory_read<br/>revisions + FTS5 search"]
+  E["<b>Episodes</b><br/>bounded user/assistant excerpts + checks<br/>lead-only explicit lookup<br/>episodes table"]
+  S[("Pi session files<br/>raw record, never modified")]
+  S -->|"capture each turn"| E
+  E -->|"dream pass 1: propose"| K
+  K -->|"dream pass 2: curate"| P
+  </pre>
+  <h3>Where a document's trust comes from: <code>basis</code></h3>
+  <table>
+    <tr><th>basis</th><th>Meaning</th><th>Can be primary?</th></tr>
+    <tr><td><code>user</code></td><td>Quotes a complete statement from cited user text (validated)</td><td>Yes</td></tr>
+    <tr><td><code>check</code></td><td>Names a literal command that passed in a cited episode</td><td>Yes</td></tr>
+    <tr><td><code>observation</code></td><td>Default for other topics</td><td>No, lookup only</td></tr>
+    <tr><td><code>approach</code></td><td>Default for skills (playbooks)</td><td>No</td></tr>
+    <tr><td><code>hypothesis</code></td><td>Alternative worth testing</td><td>No</td></tr>
+    <tr><td><i>approved</i></td><td>You ran remember / correct / approve / rollback</td><td>Yes, pinned; dreams never touch it</td></tr>
+  </table>
+  <h3>SQLite schema (<code>memory.sqlite</code>, WAL)</h3>
+  <pre class="mermaid">
+erDiagram
+  projects {
+    text project PK
+    int disabled
+    int version
+    text essentials
+    text lease
+    int expires
+    int lastRun
+  }
+  episodes {
+    text project PK
+    text id PK
+    text session
+    int pending "0 done, 1 queued, 2 quarantined"
+    text data
+  }
+  revisions {
+    text project PK
+    text id PK
+    int revision PK
+    text data
+  }
+  search {
+    text project
+    text id
+    text content
+  }
+  paused {
+    text session PK
+  }
+  forgotten {
+    text project PK
+    text id PK
+  }
+  dreams {
+    text project
+    int timestamp
+    text model
+    text result
+    int tokens
+    real cost
+  }
+  projects ||--o{ episodes : queues
+  projects ||--o{ revisions : "current view = max revision"
+  revisions ||--o{ search : indexed
+  projects ||--o{ dreams : audit
+  </pre>
+  <p>Project key: Git common dir (so all worktrees of a repo share memory), otherwise the canonical path. Personal memory lives in scope <code>@personal</code>.</p>
+</section>
+
+<!-- 11 -->
+<section id="capture">
+  <h2>11. Capture: one turn becomes one episode <small>pi-memory/index.ts, src/capture.ts</small></h2>
+  <pre class="mermaid">
+sequenceDiagram
+  participant Pi
+  participant Mem as memory extension
+  participant DB as memory.sqlite
+  Pi->>Mem: before_agent_start
+  Mem->>Mem: remember leaf entry ID, open turn {checks, used}
+  Pi->>Mem: context_with_system (each request)
+  Mem-->>Pi: add "memory" section (primary text, cached by project version)
+  Note over Pi: model may call memory_search / memory_read<br/>reads recorded in turn.used
+  Pi->>Mem: agent_settled
+  Mem->>Mem: prepareEpisode(entries after start)
+  Note right of Mem: user text ≤1,600 chars, response ≤1,600<br/>redact credentials, drop hidden reasoning and tool output<br/>keep recognized test commands + pass/fail (≤10)
+  Mem->>DB: INSERT episode pending=1
+  </pre>
+  <div class="callout">Only allow-listed check commands are recorded from plain bash (e.g. <code>npm test</code>, <code>pytest</code>, <code>./check.sh</code>, <code>cargo test</code>). Factory verifications arrive through their own event instead.</div>
+</section>
+
+<!-- 12 -->
+<section id="dream">
+  <h2>12. Dreaming: episodes become documents <small>src/dreaming/</small></h2>
+  <p class="lede">Runs on the timer (default every 6 h with the scout model) or on <code>/memory dream</code>. No model call ever holds a SQLite lock.</p>
+  <pre class="mermaid">
+flowchart TB
+  Q["Snapshot all pending=1 episodes<br/>(arrivals wait for next run)"] --> B["Batch of 12"]
+  B --> CL{"claim: 10-min lease,<br/>interval elapsed,<br/>episodes still pending"}
+  CL -->|no| STOP["stop"]
+  CL -->|yes| P1["Pass 1: consolidate.md<br/>episodes (user / assistant / checks split)<br/>+ up to 12 related docs"]
+  P1 --> V["validation.ts<br/>fields, redaction, user quotes real,<br/>check commands really passed"]
+  V --> D["publication.decide()<br/>never override approved<br/>inference cannot overwrite a user fact<br/>unresolved failing check → review"]
+  D --> P2["Pass 2: curation.md<br/>up to 64 automatic docs with age, reads<br/>pick ≤16 essentials, retire ≤8"]
+  P2 --> TX["One transaction:<br/>assertFresh (lease + project version)<br/>save revisions + retirements<br/>set essentials, ack episodes, record dream"]
+  TX --> B
+  P1 -. "provider error / stale lease / correction" .-> KEEP["discard output, keep episodes pending, stop"]
+  V -. "nothing usable" .-> FAIL["attempts += 1<br/>3 strikes → pending=2 (quarantine)"]
+  </pre>
+  <h3>Document lifecycle</h3>
+  <pre class="mermaid">
+stateDiagram-v2
+  [*] --> published: dream upsert / remember
+  published --> published: new revision (support accumulates)
+  published --> review: unresolved failing check, or dream marks contradicted
+  review --> published: new evidence relearns it, or /memory approve
+  published --> retired: curation retires (not fresh this batch) or /memory retire
+  retired --> published: /memory rollback
+  published --> forgotten: /memory forget (revisions + excerpts deleted, ID suppressed)
+  forgotten --> [*]
+  </pre>
+</section>
+
+<!-- 13 -->
+<section id="recall">
+  <h2>13. Recall: what the next chat sees <small>src/recall.ts, src/render.ts</small></h2>
+  <pre class="mermaid">
+flowchart LR
+  E["projects.essentials (IDs)"] --> F{"for each ID:<br/>published topic,<br/>primaryEligible?"}
+  F -->|yes| FIT{"whole topic fits<br/>budget × 4 chars?"}
+  FIT -->|yes| OUT["- [user] staging-region — Staging uses the west cluster"]
+  FIT -->|partial| H["first fact + hint"]
+  F -->|no| SKIP["skip (lookup only)"]
+  OUT --> TXT["warning line + facts +<br/>'More available via memory_search and memory_read.'"]
+  H --> TXT
+  </pre>
+  <p>The rendered text is cached per <code>(project, budget, child allowlist)</code> and invalidated by the project/personal <code>version</code> counter, so a <code>/memory correct</code> in one process changes the very next request in another.</p>
+</section>
+
+<!-- 14 -->
+<section id="bridge">
+  <h2>14. How Factory and Memory talk <small>src/pi/factory.ts</small></h2>
+  <pre class="mermaid">
+sequenceDiagram
+  participant F as Factory
+  participant Bus as Pi event bus
+  participant M as Memory bridge
+  F->>Bus: factory:child {objective, scope, add()}
+  Bus->>M: FTS search, 12 terms (objective first, then scope paths)
+  M-->>F: add(read-only tools limited to matching IDs, primary text ≤192 tok)
+  Note over M: no episodes, no personal memory for children<br/>reader revoked on memory off, chat switch or branch change
+  F->>Bus: factory:operation {id, job, status: queued}
+  Bus->>M: remember which enabled chat queued it
+  F->>Bus: factory:verification {job, command, passed, operation, entry, live}
+  Bus->>M: live: check-only episode keyed to the journal entry<br/>foreground: append to the active turn's checks
+  F->>Bus: factory:operation {id, ended}
+  Bus->>M: forget the association
+  </pre>
+  <div class="callout">Nothing else crosses: no database handles, transcripts, or child execution privileges. Factory runs fine without the memory package.</div>
+</section>
+
+<!-- 15 -->
+<section id="review">
+  <h2>15. Review notes</h2>
+  <p class="lede">Observations from reading the code. <code>./check.sh</code> results are reported in the chat reply.</p>
+  <h3>Strengths</h3>
+  <div class="grid">
+    <div class="tile"><b>Clean host boundary</b><span><code>FactoryHost</code> (execute, verify, onVerification) and the journal are the only ports. Tests swap <code>host.execute</code> without a model; another runtime would be a second implementation.</span></div>
+    <div class="tile"><b>Evidence is bound to trees</b><span>Checks record the Git tree and a <code>workVersion</code> digest of requests and answers. Finish compares both, so amendments and new edits always invalidate a pass.</span></div>
+    <div class="tile"><b>Crash-recoverable integration</b><span>The <code>pending {before, after}</code> record makes acceptance idempotent and distinguishes "not applied", "applied" and "diverged".</span></div>
+    <div class="tile"><b>Capabilities only narrow</b><span>Workspace mode strips capabilities; tool lists in config cannot grant missing ones; job actions and tool schemas come from the same <code>jobRules</code>.</span></div>
+    <div class="tile"><b>Memory trust ladder</b><span>Only user quotes, real passing checks and your approvals reach primary context. Dreams can never override manual decisions, and correction bumps the version to invalidate in-flight dreams.</span></div>
+    <div class="tile"><b>Cost guards on dreaming</b><span>Lease + interval + quarantine after three unusable outputs + failures start a new interval, so a bad model or outage cannot cause a paid retry loop.</span></div>
+  </div>
+  <h3>Things to keep in mind</h3>
+  <div class="callout warn"><b>Live work is in-process.</b> All children, operations and slots live in the one Pi process. Closing Pi interrupts them; replay marks them interrupted and nothing restarts automatically. Long-running fan-out needs that terminal kept open.</div>
+  <div class="callout warn"><b>Worktrees are not a sandbox.</b> Shell, hooks and project code run as your user with network access. Shared symlinks (e.g. <code>node_modules</code>) point into your real checkout, so an install inside a worktree changes it.</div>
+  <div class="callout warn"><b>Memory evidence is narrow by design.</b> Plain-bash checks are recognized only from an allowlist of simple test commands, and excerpts are capped at ~1,600 chars each side. Facts discussed in long turns or verified by unusual commands will only become <code>observation</code> (lookup-only), never primary, unless you <code>/memory remember</code> them.</div>
+  <div class="callout warn"><b>Complexity concentrates in a few files.</b> <code>core/factory.ts</code> (623 lines), <code>core/state.ts</code>, <code>core/jobs.ts</code> and <code>core/work.ts</code> hold most invariants. The ARCHITECTURE guide's "where to make a change" tables are the right entry point; keep them current with each change.</div>
+  <div class="callout warn"><b>Scheduling cost grows with queue × work items.</b> <code>ChildSlots.score</code> scans every work item for each queued candidate on each admission. Fine at today's scale (slots default to 4); worth indexing reverse dependencies if queues reach hundreds.</div>
+  <div class="callout ok"><b>Good next reads:</b> <code>factory/ARCHITECTURE.md#follow-one-patch</code> and <code>pi-memory/ARCHITECTURE.md#follow-one-fact</code> narrate the same flows as sections 4 and 11–13 with exact function names.</div>
+</section>
+
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose", flowchart: { htmlLabels: true } });
+</script>
+</body>
+</html>

@@ -4,4 +4,4 @@ thinking: high
 tools: [read, grep, find, ls, bash]
 capabilities: [verify]
 ---
-Independently assess the revision against requirements. Report concrete risks, regressions and unverified assumptions with evidence and severity.
+Independently challenge the exact revision against acceptance criteria. Check for weakened tests. Reproduce findings and cite the revision, severity, steps and evidence. Identify verification gaps.

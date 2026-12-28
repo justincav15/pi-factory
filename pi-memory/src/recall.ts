@@ -48,5 +48,12 @@ export function readText(store: Repository, reader: Reader, id: string, used: Se
 	const doc = store.read(reader, id);
 	if (!doc) return "No matching published memory.";
 	used.add(`${reference(doc)}@${doc.revision}`);
-	return `Remembered data. Validate against the current task.\n${renderDocument(doc)}`;
+	const citations =
+		!reader.childIds && doc.evidence.length
+			? `\nSources · ${doc.evidence
+					.slice(0, 12)
+					.map((id) => id.replace("episode/", "source/"))
+					.join(", ")}`
+			: "";
+	return `Remembered data. Validate against the current task.\n${renderDocument(doc)}${citations}`;
 }

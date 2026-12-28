@@ -5,10 +5,12 @@ import { LEAD } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import * as jobs from "../core/jobs.ts";
 import { type JobAction, jobRules } from "../core/permissions.ts";
+import { grouping } from "../core/work.ts";
 import { delivery, toolOutput } from "./context.ts";
 
 const optionalString = Type.Optional(Type.String());
 const fields = {
+	...grouping,
 	jobId: optionalString,
 	work: optionalString,
 	id: optionalString,
@@ -34,6 +36,8 @@ function parameters(allowed: JobAction[], root: boolean) {
 	if (root) {
 		keys.add("jobId");
 		keys.add("work");
+		keys.add("workstream");
+		keys.add("schedulingNote");
 	}
 	const selected = Type.Pick(argumentsSchema, [...keys]);
 	return Type.Object({ action: Type.Enum(allowed, { type: "string" }), ...selected.properties });
@@ -121,6 +125,7 @@ async function executeJob(
 	const { id, title, inputs, previous, jobId } = params;
 	switch (params.action) {
 		case "create": {
+			const group = { workstream: params.workstream, schedulingNote: params.schedulingNote };
 			const item = params.work ? factory.state.item(params.work) : undefined;
 			if (
 				item &&
@@ -136,11 +141,11 @@ async function executeJob(
 				requirements: params.requirements,
 				requirementsRef: item && !params.requirements ? item.request : undefined,
 			});
-			if (item) return { ...created, work: (await factory.work.amend(item.id, { jobId: created.id })).id };
+			if (item) return { ...created, work: (await factory.work.amend(item.id, { ...group, jobId: created.id })).id };
 			if (factory.tracksWork)
 				return {
 					...created,
-					work: factory.work.create({ requestRef: created.requirements, jobId: created.id }).id,
+					work: factory.work.create({ ...group, requestRef: created.requirements, jobId: created.id }).id,
 				};
 			return created;
 		}

@@ -7,6 +7,7 @@ import {
 	type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { LEAD, runRecords } from "../core/contracts.ts";
+import { Measurements } from "../core/measurements.ts";
 import { buildReport, type FactoryReport, type LeadMeasure } from "../core/report.ts";
 import type { SessionState } from "../core/state.ts";
 import { brief } from "../core/views.ts";
@@ -42,18 +43,35 @@ export function formatReport(report: FactoryReport, page = 1): string {
 	const timing = lead.inferenceMs === null ? "" : ` · ${duration(lead.inferenceMs)} inference`;
 	const lines = [
 		job ? `${job.id} · ${brief(job.objective.replace(/\s+/g, " "), 90)}` : "Factory session · selected Pi branch",
-		`Elapsed ${duration(report.elapsedMs)} · ${tokens(report.tokens)} tokens · reported cost ${money(report.cost)}`,
+		`Elapsed ${duration(report.elapsedMs)} · ${tokens(report.tokens)} tokens · reported cost ${money(report.cost, report.metrics.pricing === "reported")}`,
 		`Peak lead context ${lead.peakContextTokens ? tokens(lead.peakContextTokens) : "n/a"}${timing} · ${lead.turns} lead turns`,
 	];
-	const { usage } = report;
+	const { usage, metrics } = report;
+	if (metrics.pricing !== "reported") lines.push(`Pricing ${metrics.pricing}. Totals include only reported charges.`);
 	lines.push(
 		`Cache read ${tokens(usage.cacheRead)} · write ${tokens(usage.cacheWrite)} · ${usage.compactions} compactions`,
-		`Read-only assignments ${money(report.readOnlyCost)} · unsuccessful runs ${money(report.failedCost)}`,
+		`Read-only assignments ${money(report.readOnlyCost)} · unsuccessful runs ${money(report.failedCost, metrics.failedPriced)}`,
 	);
 	if (report.sharedLead) lines.push("Shared lead usage is in /report session.");
 	if (report.verifiedOutcomes)
 		lines.push(
-			`${report.verifiedOutcomes} verified outcomes · ${money(report.costPerVerifiedOutcome!)} each${report.verifiedPerHour === null ? "" : ` · ${report.verifiedPerHour.toFixed(2)}/h`}`,
+			`${report.verifiedOutcomes} verified ${report.verifiedOutcomes === 1 ? "task" : "tasks"} · ${report.costPerVerifiedOutcome === null ? "n/a" : money(report.costPerVerifiedOutcome)} per verified task${report.verifiedPerHour === null ? "" : ` · ${report.verifiedPerHour.toFixed(2)} verified tasks per hour`}`,
+		);
+	if (metrics.checks)
+		lines.push(
+			`Verification ${duration(metrics.verificationMs)} · ${metrics.firstPassed}/${metrics.firstChecks} job revisions passed first check`,
+		);
+	if (metrics.reviews)
+		lines.push(
+			`${metrics.reviews} reviews · ${metrics.findings} findings · ${metrics.failuresAfterReview} later job check failures`,
+		);
+	if (metrics.wakes)
+		lines.push(
+			`${metrics.results} results in ${metrics.wakes} lead wakes · ${(metrics.results / metrics.wakes).toFixed(1)} per wake`,
+		);
+	if (metrics.decisions)
+		lines.push(
+			`${metrics.decisions} decisions · ${metrics.openDecisions} pending · ${duration(metrics.decisionMs)} total wait`,
 		);
 	for (const item of report.work.slice(0, 8))
 		lines.push(
@@ -70,13 +88,16 @@ export function formatReport(report: FactoryReport, page = 1): string {
 
 	const share = delegatedTokenShare === null ? "n/a" : `${(100 * delegatedTokenShare).toFixed(1)}%`;
 	lines.push(
-		`Delegated ${tokens(report.delegatedTokens)} tokens (${share}) · ${money(report.delegatedCost)} · reassignments ${report.reassignments}`,
+		`Delegated ${tokens(report.delegatedTokens)} tokens (${share}) · ${money(
+			report.delegatedCost,
+			agents.every((a) => a.priced),
+		)} · ${duration(metrics.executionMs)} running · reassignments ${report.reassignments} (${money(metrics.reworkCost, metrics.reworkPriced)})`,
 		`Peak concurrency ${report.peakConcurrency} · ${duration(report.dispatchMs)} dispatch · ${duration(report.queueMs)} queued · ${lead.turnsAfterDelegation} lead turns after delegation`,
 		...Object.entries(report.profiles)
 			.filter(([name]) => name !== LEAD)
 			.map(([name, total]) => `${name} · ${tokens(total.tokens)} tokens · ${money(total.cost)}`),
 		`Patches ${patches.accepted} accepted, ${patches.rejected} rejected, ${patches.unreviewed} unreviewed, ${patches.pending} pending`,
-		`Lead · ${models} · ${tokens(lead.tokens)} tokens · ${money(lead.cost)}`,
+		`Lead · ${models} · ${tokens(lead.tokens)} tokens · ${money(lead.cost, metrics.leadPriced)}`,
 		...agentRows(agents, (page - 1) * pageSize),
 	);
 	if (pages > 1) {
@@ -104,7 +125,7 @@ function agentRows(agents: FactoryReport["agents"], start: number) {
 				const status = agent.patch ?? agent.status;
 				const asked = agent.questions ? ` · ${agent.questions} asked` : "";
 				lines.push(
-					`${label} · ${agent.model} · ${duration(agent.elapsedMs)} · ${tokens(agent.tokens)} tokens · ${money(agent.cost)} · ${status}${asked} · ${agent.id}`,
+					`${label} · ${agent.model} · ${duration(agent.elapsedMs)} · ${tokens(agent.tokens)} tokens · ${agent.priced ? money(agent.cost) : "pricing incomplete"} · ${status}${asked} · ${agent.id}`,
 				);
 			}
 			index++;
@@ -127,7 +148,8 @@ function tokens(count: number) {
 	return count.toLocaleString("en-US");
 }
 
-function money(cost: number) {
+function money(cost: number, priced = true) {
+	if (!priced) return cost ? `≥$${cost.toFixed(4)}` : "n/a";
 	return cost > 0 && cost < 0.0001 ? "<$0.0001" : `$${cost.toFixed(4)}`;
 }
 
@@ -154,7 +176,10 @@ export function measureLead(
 	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, compactions: 0 };
 	const includes = (run: { job?: string; work?: string }) =>
 		!jobId || (run.job ?? (run.work && state.item(run.work).job)) === jobId;
-	function count(value: Usage) {
+	const samples = new Measurements();
+	function count(value: Usage, actor = LEAD) {
+		// Public Pi usage receipts also use zero when the provider supplies no rates.
+		if (calculateContextTokens(value) > 0 && value.cost.total === 0) samples.unpriced.add(actor);
 		usage.input += value.input;
 		usage.output += value.output;
 		usage.cacheRead += value.cacheRead;
@@ -175,9 +200,6 @@ export function measureLead(
 	let delegated = false;
 	let pendingAfterDelegation = false;
 	let turnsAfterDelegation = 0;
-	const active = new Set<string>();
-	const failures = new Set<string>();
-	let peakConcurrency = 0;
 
 	function account(usage: Usage) {
 		count(usage);
@@ -206,27 +228,32 @@ export function measureLead(
 	for (const entry of entries) {
 		const change = factoryChange(entry);
 		const changedRun = change && runRecord(change);
+		if (!jobId && entry.type === "custom_message" && entry.customType === "factory.results") {
+			const details = entry.details as
+				| { runs?: unknown[]; questions?: unknown[]; operations?: unknown[] }
+				| undefined;
+			if (Array.isArray(details?.runs))
+				samples.wakes.push({
+					at: Date.parse(entry.timestamp),
+					results: details.runs.length,
+					questions: Array.isArray(details.questions) ? details.questions.length : 0,
+					operations: Array.isArray(details.operations) ? details.operations.length : 0,
+				});
+		}
 		if (entry.type === "usage" && entry.kind === "subagent" && entry.note) {
 			const run = state.runs.get(entry.note);
-			if (run && includes(run)) count(entry.usage);
+			if (run && includes(run)) count(entry.usage, run.id);
 		}
 		if (change?.kind === "work" && jobId && state.item(change.value.id).job === jobId)
 			started ??= Date.parse(entry.timestamp);
 		if (changedRun && includes(changedRun)) {
 			const run = changedRun;
+			samples.run(run, Date.parse(entry.timestamp));
 			if (run.parent === LEAD) delegated = true;
-			if (run.result || (run.phase && run.phase !== "running")) active.delete(run.id);
-			else active.add(run.id);
-			peakConcurrency = Math.max(peakConcurrency, active.size);
-			if (run.check && !run.check.passed) failures.add(run.check.evidence);
 		}
-		if (
-			change?.kind === "job" &&
-			(!jobId || change.value.id === jobId) &&
-			change.value.check &&
-			!change.value.check.passed
-		)
-			failures.add(change.value.check.evidence);
+		if (change?.kind === "job" && (!jobId || change.value.id === jobId) && change.value.check) {
+			samples.check(change.value.check, Date.parse(entry.timestamp), change.value.id);
+		}
 		if (change?.kind === "select") {
 			if (!change.value) flush();
 			selected = change.value;
@@ -255,10 +282,11 @@ export function measureLead(
 	flush();
 	if (!jobId && entries.length) started = Date.parse(entries[0].timestamp);
 	return {
+		samples: samples.summary(state, jobId, now),
 		usage,
 		sharedLead,
-		peakConcurrency,
-		verificationFailures: failures.size,
+		peakConcurrency: samples.peakConcurrency,
+		verificationFailures: [...samples.checks.values()].filter((c) => !c.passed).length,
 		elapsedMs: started === undefined ? null : Math.max(0, (finished ?? now) - started),
 		lead: {
 			models: [...models],

@@ -6,7 +6,7 @@ import { blockers } from "./work.ts";
 
 /**
  * Each live child moves through these phases on its Run record:
- * - Factory.start records "queued" when a limit applies, otherwise "running".
+ * - Tracked live work and capped assignments start queued until eligibility is checked.
  * - enter: queued while every slot is taken, then running once a slot is granted.
  * - wait: running to waiting while the child blocks on its parent or its own children, then enter again.
  * - Factory.execute clears the phase when it records the result.
@@ -91,6 +91,16 @@ export class ChildSlots {
 
 	schedule() {
 		const now = Date.now();
+		// With no cap, every eligible assignment can resume in one pass.
+		if (this.limit === undefined) {
+			for (const [id, resume] of this.queued) {
+				if (!this.eligible(id)) continue;
+				this.queued.delete(id);
+				this.running.add(id);
+				resume();
+			}
+			return;
+		}
 		while (!this.full && this.queued.size) {
 			let best: string | undefined;
 			let score = -Infinity;

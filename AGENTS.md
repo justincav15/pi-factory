@@ -1,5 +1,7 @@
 # Development rules
 
+- Preserve the [Factory operating policy](factory/OPERATING-POLICY.md) when changing live behavior, prompts or the UI.
+
 - Keep answers and commit messages short and technical. No emojis.
 - Run `./check.sh` after code changes and fix every error before committing. It formats, lints, type checks and runs both offline suites.
 - Use only Pi's public exports (`@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`). Never import Pi source or `dist/` internals; the launcher runs the pinned npm release.

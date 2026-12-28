@@ -1,0 +1,23 @@
+<!-- Local Pi Factory shell. All state and commands use the authenticated same-origin API. -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Pi Factory</title>
+<link rel="preload" href="/latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/font.css">
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:,">
+<script type="module" src="/app.ts"></script>
+</head>
+<body>
+<nav id="rail" aria-label="Workspace"></nav>
+<header id="bar"></header>
+<main id="main"><p role="status">Connecting to Pi Factory…</p></main>
+<dialog id="drawer" aria-labelledby="drawer-title"></dialog>
+<dialog id="popup" aria-labelledby="popup-title"></dialog>
+<div id="notice" role="status" popover="manual"></div>
+</body>
+</html>

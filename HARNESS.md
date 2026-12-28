@@ -11,6 +11,8 @@ bin/pi-factory
                               └─ pi-memory/index.ts  → one memory switch per saved chat
 ```
 
+The [Factory operating policy](factory/OPERATING-POLICY.md) governs live work. `pi-factory ui` opens the same live session adapter through [the local workspace](factory/ui/workspace.ts).
+
 ## Where to make a change
 
 | Change | Read first | Check |
@@ -35,6 +37,7 @@ Factory runs on its own. Pi Memory can also run in plain Pi. The two extensions 
 
 | Event | Sender | Receiver and effect |
 | --- | --- | --- |
+| `pi-memory:strata` | The authenticated local workspace requests a projection, a document, an evidence range or a revision-checked change. | [Strata](pi-memory/src/pi/strata.ts) checks the active chat and responds locally. The extension supplies no mutation tool to agents. |
 | `factory:child` | [Child session](factory/pi/child-session.ts) supplies the objective, scope and an `add(tools, context)` callback for a trusted project. | [Memory bridge](pi-memory/src/pi/factory.ts) matches published project documents. If it finds any, it adds read-only lookup tools restricted to them and a function that resolves memory for each outgoing request while the corresponding turn or live chat remains enabled. |
 | `factory:operation` | The live session sends queued and terminal operation IDs and job IDs. | Memory binds a queued operation to the enabled chat and discards that association at completion. |
 | `factory:verification` | [Session adapter](factory/pi/session.ts) sends the job ID, command and pass flag once after a new lead check is recorded. | Foreground checks belong to the active turn. A live check carries its operation and journal entry IDs and gets a separate, job-scoped evidence record. Child checks, job commits and history replay do not produce this event. |
@@ -45,6 +48,7 @@ The two lifetimes matter. Switching the selected Pi branch reconstructs Factory 
 
 Pi selects the agent directory from `--agent-dir`, `PI_CODING_AGENT_DIR` or the default `~/.pi/agent`. Use a separate agent directory for experiments.
 
+- `factory-instructions.md` holds private preferences loaded only for trusted main leads, independently of the memory switch.
 - `factory.json` holds Factory profiles, shared paths, optional child concurrency, approved research endpoints, the verification timeout and required checks by original checkout root. The selected Pi transcript contains job history. `factory/<session-id>/` holds artifacts, child traces and worktrees.
 - `memory/config.json` holds the dream model, schedule and context budget. `memory/memory.sqlite` stores the queue, document revisions, search index, chat opt-outs and dream history. Pi's session files remain the raw record.
 - Both extensions use only Pi's public npm exports (`@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`). Bump the pinned versions in [package.json](package.json), then run the checks.

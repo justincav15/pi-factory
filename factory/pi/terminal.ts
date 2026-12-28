@@ -88,7 +88,17 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 	command("work", "List open work, owners, dependencies and operations", ({ state }, id) => {
 		if (id) return inspect(state, LEAD, id);
 		const lines = workView(state).map((w) =>
-			[w.id, w.phase, w.priority, w.job, ...w.owners, ...w.blocked, brief(w.objective.replace(/\s+/g, " "), 80)]
+			[
+				w.id,
+				w.workstream,
+				w.phase,
+				w.priority,
+				w.job,
+				w.schedulingNote,
+				...w.owners,
+				...w.blocked,
+				brief(w.objective.replace(/\s+/g, " "), 80),
+			]
 				.filter(Boolean)
 				.join("  "),
 		);
@@ -106,8 +116,11 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 					[
 						`${d.id}  ${d.work.join(" ")}`,
 						d.question,
-						d.options?.join(" / "),
+						d.context,
+						...(d.choices?.map((c) => `${c.label}  + ${c.pros}  − ${c.cons}`) ?? [d.options?.join(" / ")]),
 						d.recommendation && `Recommended · ${d.recommendation}`,
+						d.rationale,
+						...(d.supportingEvidence ?? []).map((ref) => `Evidence · ${ref} · ${state.artifact(ref).title}`),
 					]
 						.filter(Boolean)
 						.join("\n"),
@@ -116,15 +129,7 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 	);
 	command("answer", "Answer a grouped decision", async (factory, args) => {
 		const [id, text] = splitFirst(args);
-		const result = await factory.work.answer(id, text);
-		pi.sendMessage(
-			{
-				customType: "factory.answer",
-				content: `User answered ${id}. Continue affected work. ${JSON.stringify(result)}`,
-				display: false,
-			},
-			{ triggerTurn: !result.resumed.length || !!result.missed.length, deliverAs: "followUp" },
-		);
+		await answerDecision(factory, pi, id, text);
 		return `Answered ${id}`;
 	});
 	command("jobs", "List local task branches and verification", (factory) => listJobs(factory.state));
@@ -198,4 +203,18 @@ function listAgents(state: SessionState) {
 	}
 	walk(LEAD, "");
 	return lines.join("\n") || "No assignments.";
+}
+
+/** Answer in the owning session, waking the lead only if a child cannot resume. */
+export async function answerDecision(factory: Factory, pi: ExtensionAPI, id: string, text: string) {
+	const result = await factory.work.answer(id, text);
+	pi.sendMessage(
+		{
+			customType: "factory.answer",
+			content: `User answered ${id}. Continue affected work. ${JSON.stringify(result)}`,
+			display: false,
+		},
+		{ triggerTurn: !result.resumed.length || !!result.missed.length, deliverAs: "followUp" },
+	);
+	return result;
 }

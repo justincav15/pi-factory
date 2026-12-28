@@ -2,17 +2,20 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { Profiles } from "../core/config.ts";
+import type { AgentProfile, Profiles } from "../core/config.ts";
 import { type AgentResult, agentResult, currentInputs, LEAD, type Run } from "../core/contracts.ts";
-import { allowedJobActions } from "../core/permissions.ts";
+import { allowedJobActions, mayCall } from "../core/permissions.ts";
 import type { SessionState } from "../core/state.ts";
 import { brief } from "../core/views.ts";
 import { prompt } from "./prompts.ts";
 
-function delegationGuidance(profiles: Profiles, sources: string[] = []) {
+function delegationGuidance(profiles: Profiles, sources: string[] = [], parent?: AgentProfile) {
 	const available = Object.entries(profiles)
-		.filter(([name]) => name !== LEAD)
-		.map(([name, profile]) => `${name} (${profile.model}, ${profile.thinking})`)
+		.filter(([name, profile]) => mayCall(parent, name, profile))
+		.map(
+			([name, profile]) =>
+				`${name} (${profile.model}, ${profile.thinking}${profile.purpose ? `, ${profile.purpose}` : ""})`,
+		)
 		.join(", ");
 	const delegation = prompt("shared", "delegation", { profiles: available });
 	return sources.length
@@ -71,10 +74,18 @@ export function projectMessages(messages: AgentMessage[]): AgentMessage[] {
 }
 
 export function childInstructions(run: Run, profiles: Profiles, sources: string[] = []) {
-	const { profile, workspace } = run.assignment;
+	return roleInstructions(run.assignment.profile, run.assignment.workspace, run.profile, profiles, sources);
+}
+export function roleInstructions(
+	profile: string,
+	workspace: Run["assignment"]["workspace"],
+	role: AgentProfile,
+	profiles: Profiles,
+	sources: string[] = [],
+) {
 	return [
-		prompt("child", "intro", { profile, workspace, instructions: run.profile.instructions }),
-		run.profile.capabilities.includes("delegate") ? delegationGuidance(profiles, sources) : "",
+		prompt("child", "intro", { profile, workspace, instructions: role.instructions }),
+		role.capabilities.includes("delegate") ? delegationGuidance(profiles, sources, role) : "",
 		workspace !== "read" ? prompt("child", "scope", { workspaceRules: prompt("shared", "workspace") }) : "",
 		prompt("child", "conduct"),
 		prompt("shared", "evidence"),
@@ -82,6 +93,20 @@ export function childInstructions(run: Run, profiles: Profiles, sources: string[
 	]
 		.filter(Boolean)
 		.join("\n");
+}
+
+/** Keep the shared introduction and show the worker where its own part starts in a long plan. */
+function planExcerpt(text: string, limit: number, run: Run) {
+	if (text.length <= limit || limit < 240) return text.slice(0, limit);
+	const anchors = [...(run.assignment.scope ?? []), ...(run.assignment.references ?? [])]
+		.map((s) => s.trim())
+		.filter((s) => s.length >= 3);
+	const index = anchors.map((s) => text.indexOf(s)).find((i) => i >= limit);
+	if (index === undefined) return text.slice(0, limit);
+	const intro = Math.floor(limit / 3);
+	const start = Math.max(intro, index - Math.min(120, Math.floor(limit / 6)));
+	const gap = `\n[… offset ${start}]\n`;
+	return text.slice(0, intro) + gap + text.slice(start, start + limit - intro - gap.length);
 }
 
 /** One preview allowance per child. Keep every exact reference retrievable, even when the preview runs out. */
@@ -95,7 +120,7 @@ export function assignmentPrompt(state: SessionState, run: Run) {
 	const inputs = artifacts.map(({ id, artifact: { kind, title, summary } }, index) => {
 		const allowance = Math.floor(remaining / (artifacts.length - index));
 		const text = allowance ? state.readArtifact(id) : "";
-		const content = text.slice(0, allowance);
+		const content = kind === "plan" ? planExcerpt(text, allowance, run) : text.slice(0, allowance);
 		remaining -= content.length;
 		return {
 			id,

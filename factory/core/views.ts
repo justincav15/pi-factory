@@ -1,6 +1,8 @@
 // Compact model-facing views. Nothing in this file changes recorded evidence.
 import { readFileSync } from "node:fs";
 import { artifactRef, currentInputs, LEAD, openQuestion, patchDisposition, type Run, runStatus } from "./contracts.ts";
+import { impact } from "./impact.ts";
+import { isReview } from "./measurements.ts";
 import type { SessionState } from "./state.ts";
 import { blockers, decisionRefs, workVersion } from "./work.ts";
 
@@ -18,6 +20,7 @@ export function needsAttention(result: RunSummary) {
 		result.rejection ||
 		result.pending ||
 		result.stale.length ||
+		result.checkChanges?.some((c) => c.removed > 0) ||
 		result.findings?.length
 	);
 }
@@ -43,6 +46,7 @@ export function resultView(results: RunSummary[]) {
 				status: r.status,
 				summary: brief(r.summary, 180),
 				finding: r.findings?.[0],
+				checkChanges: r.checkChanges?.slice(0, 3),
 				rejection: r.rejection,
 				verification: r.verification,
 				stale: r.stale.length ? r.stale : undefined,
@@ -55,6 +59,7 @@ export function resultView(results: RunSummary[]) {
 				disposition: patchDisposition(r),
 				paths: r.changed?.slice(0, 3).map((path) => brief(path, 100)),
 				files: r.changedCount,
+				checksChanged: r.checkChanges?.length,
 				check: r.verification?.stale ? "stale" : (r.verification?.passed ?? "unchecked"),
 			})),
 		other: results.filter((r) => !r.changedCount && !needsAttention(r)).map((r) => r.id),
@@ -65,12 +70,17 @@ export function resultView(results: RunSummary[]) {
 export function loadView(state: SessionState, actor: string, limit?: number) {
 	const runs = actor === LEAD ? [...state.runs.values()] : state.children(actor);
 	const statuses = runs.map(runStatus);
+	const now = Date.now();
+	const live = runs.filter((r) => !r.result);
 	const count = (status: ReturnType<typeof runStatus>) => statuses.filter((item) => item === status).length;
 	return {
 		running: count("running"),
 		queued: count("queued"),
 		waiting: count("waiting"),
 		limit: limit ?? null,
+		longestActiveMs: live.reduce((max, r) => Math.max(max, now - r.started), 0),
+		oldestQueuedMs: live.reduce((max, r) => Math.max(max, r.queuedAt === undefined ? 0 : now - r.queuedAt), 0),
+		pricingIncomplete: runs.some((r) => r.tokens > 0 && r.cost === 0),
 		tokens: runs.reduce((total, r) => total + r.tokens, 0),
 		cost: runs.reduce((total, r) => total + r.cost, 0),
 	};
@@ -91,12 +101,14 @@ export function summarizeRun(state: SessionState, run: Run) {
 		elapsedMs: Math.max(0, (run.ended ?? Date.now()) - run.started),
 		question,
 		summary: brief(run.result?.summary ?? ""),
+		reviewedInputs: isReview(run) ? currentInputs(run) : undefined,
 		artifacts: run.result?.artifacts,
 		decisions: run.result?.decisions.slice(0, 5).map((item) => brief(item, 240)),
 		findings: run.result?.findings.slice(0, 3).map((item) => brief(item, 240)),
 		patchRef: state.patchRef(run),
 		changed: run.candidate?.paths.slice(0, 12),
 		changedCount: run.candidate?.paths.length,
+		checkChanges: run.candidate?.checkChanges,
 		integrated: run.integrated,
 		pending: run.pending,
 		rejection: run.rejection && brief(run.rejection, 240),
@@ -152,12 +164,13 @@ export function inspect(
 		if (filter === "patches")
 			return agents
 				.filter((agent) => agent.parent === actor && agent.changedCount && !agent.integrated && !agent.rejection)
-				.map(({ id, job, patchRef, changed, changedCount, pending, verification, stale }) => ({
+				.map(({ id, job, patchRef, changed, changedCount, checkChanges, pending, verification, stale }) => ({
 					id,
 					job,
 					patchRef,
 					changed,
 					changedCount,
+					checkChanges,
 					pending,
 					verification,
 					stale,
@@ -217,13 +230,61 @@ function outstanding(run: Run) {
 	);
 }
 
-/** Only unfinished work and pointers to current decisions need to survive context compaction. */
+/** Put unresolved work ahead of routine inventory when resuming a long conversation. */
 export function continuation(state: SessionState) {
 	const job = state.activeJobId ? state.job() : undefined;
-	const live = [...state.runs.values()].filter(outstanding);
+	const work = workView(state);
+	const decisions = pendingDecisions(state);
+	const awaiting = new Set(decisions.flatMap((d) => d.work));
+	const important = new Set(work.filter((w) => w.priority === "urgent").map((w) => w.id));
+	const latest = new Set(work.map((w) => w.latest));
 	const plans = [...state.latest.values()].filter(
 		(artifact) => artifact.job === state.activeJobId && artifact.kind === "plan",
 	);
+	const operations = [...state.operations.values()].reverse().sort((a, b) => Number(!!a.ended) - Number(!!b.ended));
+	const issues = new Map<string, string>();
+	const ranks = new Map<string, number>();
+	const agents = [];
+	let activeCount = 0;
+	for (const run of state.runs.values()) {
+		const failed = run.result && (run.result.status !== "completed" || run.check?.passed === false);
+		if (outstanding(run)) activeCount++;
+		else if (!(failed && latest.has(run.id))) continue;
+		const question = openQuestion(run);
+		const stale = state.staleInputs(currentInputs(run)).length;
+		const patch = run.candidate && !run.integrated && !run.rejection;
+		const issue = question
+			? "question"
+			: run.pending
+				? "integration pending"
+				: stale
+					? "inputs changed"
+					: failed
+						? run.check?.passed === false
+							? "check failed"
+							: run.result?.status
+						: patch
+							? "patch ready"
+							: undefined;
+		const rank =
+			question || run.pending ? 0 : stale || failed ? 1 : run.work && important.has(run.work) ? 2 : patch ? 3 : 4;
+		if (run.work && rank < (ranks.get(run.work) ?? Infinity)) {
+			ranks.set(run.work, rank);
+			if (issue) issues.set(run.work, issue);
+		}
+		agents.push({ run, rank, issue });
+	}
+	agents.sort((a, b) => a.rank - b.rank);
+	const questions = agents.filter(({ run }) => run.parent === LEAD && openQuestion(run));
+	function priority(w: (typeof work)[number]) {
+		if (awaiting.has(w.id)) return 0;
+		if (w.requirementsChanged || (w.job && state.job(w.job).check?.passed === false)) return 1;
+		return Math.min(
+			ranks.get(w.id) ?? 5,
+			important.has(w.id) ? 2 : w.phase === "review" ? 3 : w.phase === "deferred" ? 6 : 5,
+		);
+	}
+	work.sort((a, b) => priority(a) - priority(b));
 	return JSON.stringify({
 		active: job && {
 			id: job.id,
@@ -235,20 +296,38 @@ export function continuation(state: SessionState) {
 			check: job.check?.evidence,
 		},
 		workCount: state.work.size,
-		work: workView(state).slice(0, 20),
-		decisionCount: pendingDecisions(state).length,
-		decisions: pendingDecisions(state)
-			.slice(0, 16)
-			.map((d) => [d.id, brief(d.question, 180)]),
-		operations: [...state.operations.values()].slice(-8).map((o) => [o.id, o.job, o.action, o.status]),
+		unfinished: work.length,
+		work: work.slice(0, 20).map((w) => ({
+			id: w.id,
+			workstream: w.workstream,
+			objective: brief(w.objective, 100),
+			phase: w.phase,
+			priority: w.priority,
+			latest: w.latest,
+			issue:
+				issues.get(w.id) ??
+				(w.requirementsChanged
+					? "check outdated"
+					: w.job && state.job(w.job).check?.passed === false
+						? "check failed"
+						: undefined),
+			blockedBy: w.blocked.length ? w.blocked.slice(0, 3) : undefined,
+		})),
+		decisionCount: decisions.length,
+		decisions: decisions.slice(0, 16).map((d) => [d.id, brief(d.question, 140)]),
+		operationCount: operations.length,
+		operations: operations.slice(0, 8).map((o) => [o.id, o.job, o.action, o.status]),
 		jobCount: state.jobs.size,
-		activeCount: live.length,
-		agents: live.slice(-16).map((run) => [run.id, run.assignment.profile, runStatus(run)]),
-		questions: live
-			.filter((run) => run.parent === LEAD && openQuestion(run))
-			.map((run) => [run.id, brief(openQuestion(run)?.question ?? "", 200)]),
+		activeCount,
+		agentCount: agents.length,
+		agents: agents
+			.slice(0, 16)
+			.map(({ run, issue }) => [run.id, run.assignment.profile, runStatus(run), ...(issue ? [issue] : [])]),
+		questionCount: questions.length,
+		questions: questions.slice(0, 16).map(({ run }) => [run.id, brief(openQuestion(run)?.question ?? "", 160)]),
 		planCount: plans.length,
 		plans: plans.slice(-8).map(artifactRef),
+		more: 'Inspect an ID for details. Use inspect filters "work" for all open tasks and decisions, "attention" for exceptions and questions, "patches" for pending edits, "all" for inventory. Page with offset.',
 	});
 }
 
@@ -281,6 +360,8 @@ export function workView(state: SessionState, id?: string) {
 				objective: brief(w.objective, 140),
 				request: w.request,
 				decisions: decisionRefs(state, w.id),
+				workstream: w.workstream,
+				schedulingNote: w.schedulingNote,
 				priority: w.priority,
 				after: w.after,
 				blocked,
@@ -291,44 +372,4 @@ export function workView(state: SessionState, id?: string) {
 				requirementsChanged: w.job ? stale.get(w.job) : undefined,
 			};
 		});
-}
-
-function impact(state: SessionState, paths: string[], key?: string) {
-	const matches = (scopes: string[]) =>
-		paths.some((p) => scopes.some((s) => s === p || s.startsWith(`${p}/`) || p.startsWith(`${s}/`)));
-	const runs = [...state.runs.values()].filter((r) => !r.result || (r.candidate && !r.rejection && !r.integrated));
-	const ref = key && state.work.has(key) ? state.item(key).request : key;
-	const uses = (inputs: string[]) => {
-		if (!ref) return false;
-		const remaining = new Set(inputs);
-		for (const input of remaining) {
-			if (input.split("@")[0] === ref.split("@")[0]) return true;
-			for (const other of state.artifact(input).inputs) remaining.add(other);
-		}
-		return false;
-	};
-	return {
-		runs: runs
-			.filter(
-				(r) =>
-					(r.work === key && !!key) ||
-					uses(currentInputs(r)) ||
-					(!paths.length && !key) ||
-					(paths.length &&
-						r.assignment.workspace === "edit" &&
-						(!r.assignment.scope || matches(r.assignment.scope) || matches(r.candidate?.paths ?? []))),
-			)
-			.map((r) => ({
-				id: r.id,
-				work: r.work,
-				job: r.job,
-				parent: r.parent,
-				scope: r.assignment.scope,
-				changed: r.candidate?.paths,
-				inputs: currentInputs(r),
-				status: runStatus(r),
-			})),
-		artifacts: [...state.latest.values()].filter((a) => uses(a.inputs)).map(artifactRef),
-		dependents: [...state.work.values()].filter((w) => key && w.after.includes(key)).map((w) => w.id),
-	};
 }

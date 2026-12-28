@@ -7,6 +7,8 @@ import type { Host } from "./src/host.ts";
 import { connectFactory, type LiveChat } from "./src/pi/factory.ts";
 import { createHost, runWorker } from "./src/pi/runtime.ts";
 import { piWorker } from "./src/pi/scheduler.ts";
+import { indexText } from "./src/pi/sources.ts";
+import { connectStrata } from "./src/pi/strata.ts";
 import { type Lookup, memoryTools, toolNames } from "./src/pi/tools.ts";
 import { primaryText } from "./src/recall.ts";
 
@@ -66,6 +68,7 @@ export default function memoryExtension(pi: ExtensionAPI) {
 		description: "Process due memory batches in a temporary worker session.",
 	});
 	for (const tool of memoryTools(() => (active && enabled() ? active.lookup : undefined))) pi.registerTool(tool);
+	connectStrata(pi.events, () => (enabled() ? host : undefined));
 	connectFactory(
 		pi.events,
 		() => (host && active && enabled() ? { host, turn: active.turn } : undefined),
@@ -122,8 +125,9 @@ export default function memoryExtension(pi: ExtensionAPI) {
 		const finished = active?.turn;
 		active = undefined;
 		if (!host?.session || !finished || event.aborted || !file || !enabled()) return;
-		const episode = prepareEpisode(finished, ctx.sessionManager.getBranch(), host.session, file, ctx.cwd);
-		if (episode) host.store.capture(host.project, episode);
+		const branch = ctx.sessionManager.getBranch();
+		const episode = prepareEpisode(finished, branch, host.session, file, ctx.cwd);
+		if (episode) host.store.capture(host.project, episode, indexText(episode, branch));
 	});
 
 	pi.registerCommand("memory", {

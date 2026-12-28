@@ -2,7 +2,7 @@
 import { defineTool, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { AgentProfile } from "../core/config.ts";
-import { assignmentSchema, LEAD, type QuestionRequest, questionSchema } from "../core/contracts.ts";
+import { assignmentSchema, type DecisionRequest, decisionSchema, LEAD, questionSchema } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import { allowedJobActions } from "../core/permissions.ts";
 import { inspect, loadView, resultView } from "../core/views.ts";
@@ -31,7 +31,7 @@ export function buildTools(getFactory: GetFactory, actor: string, profile: Agent
 					label: "Work",
 					executionMode: "sequential",
 					description:
-						"Track outcomes. Create with request, update to amend, bind jobId, prioritize or set dependencies. Defer or resume admission, cancel its runs, complete with evidence. Delegate with the returned work ID.",
+						"Create a task with request. Update workstream, schedulingNote, priority or after without revising the request. Amend requirements with request or bind jobId. Defer or resume admission, cancel its runs, complete with evidence. Delegate with the returned work ID.",
 					parameters: workSchema,
 					async execute(_id, params) {
 						const factory = getFactory();
@@ -51,7 +51,7 @@ function inspectTool(getFactory: GetFactory, actor: string) {
 		name: "inspect",
 		label: "Inspect",
 		description:
-			"Inspect load and outstanding work, filtered agents, an ID, artifact@revision, child trace or toolCallId. work lists open outcomes and decisions. impact finds affected owners by paths, work ID or artifact. all lists everything. Offset and limit are characters.",
+			"Inspect load, agents, an ID, artifact@revision, child trace or toolCallId. work lists open outcomes and decisions. Before dispatch use impact with paths, work ID or artifact for overlaps, pending patches, stale inputs and dependents. all lists everything. Offset and limit are characters.",
 		parameters: Type.Object({
 			id: optionalString,
 			filter: Type.Optional(
@@ -83,6 +83,7 @@ function inspectTool(getFactory: GetFactory, actor: string) {
 			return toolOutput(
 				{
 					load: loadView(factory.state, actor, factory.slots.limit),
+					verifyTimeoutMinutes: factory.config.verifyTimeoutMinutes,
 					requiredCheck: actor === LEAD ? await factory.requiredCheck() : undefined,
 					inventory: view,
 				},
@@ -99,10 +100,22 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 			name: "delegate",
 			label: "Delegate",
 			description:
-				"Start fresh parallel assignments. Pin kickoff artifacts in inputs. Target work or jobId at the lead. Live lead always returns immediately, other parents can wait. Edits need a job. Use snapshot with one patch for isolated review tests.",
+				"Start fresh parallel assignments. Pin kickoff artifacts in inputs. Target work or jobId at the lead. Live lead always returns immediately, other parents can wait. Edits need a job and, in live mode, a tracked task. Use snapshot with one patch for isolated review tests.",
 			parameters: Type.Object({
 				inputs: inputRefs,
-				...(actor === LEAD ? { work: optionalString, jobId: optionalString } : {}),
+				...(actor === LEAD
+					? {
+							work: optionalString,
+							jobId: optionalString,
+							notify: Type.Optional(
+								Type.Enum(["asReady", "batch"] as const, {
+									type: "string",
+									description:
+										"Live lead. Default asReady for critical results. Use batch for independent successes, held up to 30s. Problems bypass batching.",
+								}),
+							),
+						}
+					: {}),
 				assignments: Type.Array(assignmentSchema, { minItems: 1 }),
 				wait: Type.Optional(Type.Boolean()),
 			}),
@@ -112,6 +125,7 @@ function delegationTools(getFactory: GetFactory, actor: string): ToolDefinition[
 				const started = await factory.dispatch(actor, params.assignments, params.inputs, signal, {
 					work: params.work as string | undefined,
 					jobId: params.jobId as string | undefined,
+					notify: params.notify as "asReady" | "batch" | undefined,
 				});
 				if ((factory.detachedLead && actor === LEAD) || !params.wait || started.some((item) => "error" in item))
 					return delivery(started);
@@ -186,12 +200,12 @@ function askTool(getFactory: GetFactory, actor: string) {
 		label: "Ask",
 		description:
 			actor === LEAD
-				? "Ask about consequential tradeoffs. In live chat record a pending decision with affected work IDs and waiting direct run ids, then present it to the user."
+				? "Escalate only material product or authorization decisions. Give context, choices with pros and cons, recommendation (exact label), rationale, affected work and waiting direct run IDs. Resolve implementation details yourself."
 				: "Ask your parent to resolve a boundary or reconsider a design. Waits without losing work.",
 		parameters:
 			actor === LEAD
 				? Type.Object({
-						...questionSchema.properties,
+						...decisionSchema.properties,
 						work: Type.Optional(Type.Array(Type.String())),
 						ids: Type.Optional(Type.Array(Type.String())),
 					})
@@ -200,14 +214,21 @@ function askTool(getFactory: GetFactory, actor: string) {
 		async execute(_id, params, signal, _update, ctx) {
 			const factory = getFactory();
 			if (actor === LEAD && factory.tracksWork) {
-				const { question, options, recommendation } = params;
-				return toolOutput(
-					factory.work.raise(
-						{ question, options, recommendation },
-						"work" in params ? (params.work as string[]) : [],
-						"ids" in params ? (params.ids as string[]) : [],
-					),
+				const { work, ids, question, context, choices, recommendation, rationale, supportingEvidence } =
+					params as DecisionRequest & {
+						work?: string[];
+						ids?: string[];
+					};
+				if (!choices)
+					throw new Error(
+						"Give context, at least two choices with pros and cons, an exact recommended label and rationale.",
+					);
+				const decision = factory.work.raise(
+					{ question, context, choices, recommendation, rationale, supportingEvidence },
+					work,
+					ids,
 				);
+				return toolOutput({ id: decision.id, work: decision.work, questions: decision.questions });
 			}
 			const answer = actor === LEAD ? await askUser(ctx, params) : await getFactory().ask(actor, params, signal);
 			return toolOutput(answer);
@@ -219,9 +240,21 @@ const noAnswer = prompt("followups", "no-answer");
 const other = "Other (type an answer)";
 
 /** The user is the root's parent. Without a dialog-capable interface, the root decides alone. */
-export async function askUser(ctx: ExtensionContext, { question, options, recommendation }: QuestionRequest) {
+export async function askUser(
+	ctx: ExtensionContext,
+	{ question, context, choices, options, recommendation, rationale }: DecisionRequest,
+) {
 	if (!ctx.hasUI) return noAnswer;
-	const title = recommendation ? `${question}\nRecommended: ${recommendation}` : question;
+	options = choices?.map((choice) => choice.label) ?? options;
+	const title = [
+		question,
+		context,
+		...(choices ?? []).map((c) => `${c.label}  + ${c.pros}  − ${c.cons}`),
+		recommendation && `Recommended: ${recommendation}`,
+		rationale,
+	]
+		.filter(Boolean)
+		.join("\n");
 	let answer = options?.length ? await ctx.ui.select(title, [...options, other]) : undefined;
 	if (!options?.length || answer === other) answer = await ctx.ui.input(title, recommendation);
 	return answer?.trim() ? answer : noAnswer;

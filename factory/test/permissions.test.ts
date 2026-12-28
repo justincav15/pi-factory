@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { defaultProfiles, loadConfig, loadRoles } from "../core/config.ts";
-import { LEAD } from "../core/contracts.ts";
+import { agentResult, LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
 import { fill } from "../core/markdown.ts";
 import { allowedJobActions, allowedWorkspaceTools, resolveProfile } from "../core/permissions.ts";
@@ -105,6 +105,31 @@ test("only configured child profiles can be dispatched", async (t) => {
 	profiles.scout.model = "other/vendor/model";
 	assert.equal(resolveProfile(profiles, scout).profile.model, "other/vendor/model");
 	assert.notEqual(profiles.scout.model, defaultProfiles.scout.model);
+});
+
+test("team delegation and the advertised roster use the same exceptions", async (t) => {
+	const { factory, host, profiles } = await fixture(t);
+	profiles.researcher = { ...profiles.scout, team: "Research", purpose: "Find sources" };
+	profiles.writer = { ...profiles.scout, team: "Research" };
+	profiles.domainLead.alsoCalls = ["researcher"];
+	profiles.scout.team = "Engineering";
+	host.execute = async (f, run) => {
+		if (run.assignment.profile === "domainLead") {
+			const guidance = childInstructions(run, profiles);
+			assert.match(guidance, /researcher .*Find sources/);
+			assert.doesNotMatch(guidance, /writer \(/);
+			await assert.rejects(f.delegate(run.id, { profile: "writer", objective: "Draft" }), /another team/);
+			for (const profile of ["researcher", "scout"])
+				await f.delegate(run.id, { profile, objective: "Find references" });
+			await f.collect(run.id);
+		}
+		return agentResult("completed", "Done");
+	};
+	await factory.delegate(LEAD, { profile: "domainLead", workspace: "read", objective: "Plan" });
+	await factory.delegate(LEAD, { profile: "writer", objective: "Draft" });
+	const results = await factory.collect(LEAD);
+	for (const result of results) assert.equal(result.status, "completed", result.summary);
+	assert.equal(factory.state.runs.size, 4);
 });
 
 test("a snapshot reviewer can verify, a read-only reviewer cannot run commands", async () => {

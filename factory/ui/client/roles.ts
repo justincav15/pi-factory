@@ -1,0 +1,141 @@
+// Edit inherited Factory profiles as a draft, keeping unchanged settings inherited.
+import type { AgentProfile, Capability } from "../../core/config.ts";
+import type { Settings } from "../settings.ts";
+import { action, bot, h, icon, title } from "./common.ts";
+
+export class RoleEditor {
+	data: Settings;
+	name = "lead";
+	dirty = false;
+	saved = false;
+	constructor(settings: Settings) {
+		this.data = settings;
+	}
+	names() {
+		return [...new Set(["lead", ...Object.keys(this.data.defaults), ...Object.keys(this.data.overrides)])];
+	}
+	profile(name: string) {
+		const spec = this.data.overrides[name];
+		return { ...this.data.defaults[spec?.extends ?? name], ...spec };
+	}
+	change() {
+		this.saved = false;
+		this.dirty = true;
+	}
+	add(name: string, base: string) {
+		if (!/^[a-zA-Z][\w-]*$/.test(name) || this.names().includes(name) || Object.hasOwn(Object.prototype, name))
+			throw new Error(
+				"Choose a unique role ID starting with a letter. Use letters, digits, hyphens or underscores.",
+			);
+		this.data.overrides[name] = { extends: base, model: this.profile(base).model };
+		this.name = name;
+		this.change();
+	}
+	preset() {
+		const profiles = this.data.overrides;
+		if (!this.names().includes("fastReviewer"))
+			profiles.fastReviewer = {
+				extends: "reviewer",
+				model: "deepseek/deepseek-flash",
+				purpose: "Independent review of a pinned change. Use reviewer for escalations.",
+			};
+		for (const [name, base, purpose] of [
+			["researchLead", "domainLead", "Plan research, delegate independent questions and synthesize cited findings."],
+			["researcher", "scout", "Investigate a narrow question and publish cited findings."],
+			["writer", "scout", "Write a clear draft from pinned evidence and publish it as a document."],
+			["editor", "reviewer", "Challenge claims and flag missing evidence or unclear writing."],
+		]) {
+			if (!this.names().includes(name))
+				profiles[name] = {
+					extends: base,
+					model: this.profile(base).model,
+					team: "Research & writing",
+					purpose,
+					instructions: purpose,
+					tools: ["read", "grep", "find", "ls"],
+					capabilities: name === "researchLead" ? ["delegate"] : name === "researcher" ? ["research"] : [],
+				};
+		}
+		for (const name of ["scout", "worker", "researcher", "writer"]) {
+			profiles[name] = { ...profiles[name], model: "deepseek/deepseek-flash" };
+		}
+		this.name = "worker";
+		this.change();
+	}
+	update(form: HTMLFormElement) {
+		const values = new FormData(form);
+		const name = this.name;
+		this.data.overrides[name] ??= {};
+		const spec = this.data.overrides[name];
+		const base = this.data.defaults[spec.extends ?? name];
+		const text = (key: string) => String(values.get(key) ?? "").trim();
+		const list = (key: string) => values.getAll(key).map(String);
+		const updated: AgentProfile = {
+			model: text("model"),
+			thinking: text("thinking") as AgentProfile["thinking"],
+			purpose: text("purpose") || undefined,
+			team: name === "lead" ? undefined : text("team") || undefined,
+			instructions: text("instructions"),
+			tools: list("tools"),
+			capabilities: list("capabilities") as Capability[],
+			alsoCalls: list("alsoCalls"),
+		};
+		if (!updated.alsoCalls?.length) delete updated.alsoCalls;
+		const current = this.profile(name);
+		for (const key of Object.keys(updated) as (keyof AgentProfile)[]) {
+			if (JSON.stringify(current[key]) === JSON.stringify(updated[key])) continue;
+			if (JSON.stringify(base[key]) === JSON.stringify(updated[key])) delete spec[key];
+			else Object.assign(spec, { [key]: updated[key] });
+		}
+		if (!updated.alsoCalls) delete spec.alsoCalls;
+		this.data.limit = text("limit") ? Number(text("limit")) : null;
+		this.change();
+	}
+	remove() {
+		if (this.data.defaults[this.name]) throw new Error("Built-in profiles cannot be removed.");
+		for (const spec of Object.values(this.data.overrides)) {
+			if (spec.alsoCalls?.includes(this.name)) spec.alsoCalls = spec.alsoCalls.filter((n) => n !== this.name);
+		}
+		delete this.data.overrides[this.name];
+		this.name = "lead";
+		this.change();
+	}
+	view() {
+		const data = this.data;
+		const p = this.profile(this.name);
+		const names = this.names();
+		const teams = [...new Set(names.map((n) => this.profile(n).team ?? "Engineering"))];
+		const checks = (name: string, values: readonly string[], checked: string[]) =>
+			h`<div class="checks">${values.map((v) => h`<label><input type="checkbox" name="${name}" value="${v}" ${checked.includes(v) && "checked"}>${v}</label>`)}</div>`;
+		const ready = data.models.some((m) => m.key === p.model && m.ready);
+		return h`<div class="page-title"><h1>Roles</h1><div class="spacer"></div>${action("hybrid", "Hybrid preset", "spark")}${action("add-role", "New role", "plus", "", "btn primary")}</div>
+		<div class="role-layout"><div class="role-list" data-scroll="roles">${names.map((n) => h`<button data-cmd="role" data-key="${n}" class="person ${n === this.name ? "selected" : ""}">${bot(n)}<span>${title(n)}<small>${this.profile(n).model.split("/").at(-1)}</small></span></button>`)}</div>
+		<form data-form="roles" id="profile" data-scroll="profile-${this.name}">
+		<div class="row">${bot(this.name)}<h2>${title(this.name)}</h2><span class="mono">${this.name}</span><div class="spacer"></div>${!data.defaults[this.name] && action("remove-role", "Remove", undefined, "", "quiet danger")}</div>
+		<div class="field-pair"><label>Model<input required name="model" list="models" value="${p.model}" autocomplete="off"></label>
+		<datalist id="models">${data.models.filter((m) => m.ready || m.key.startsWith("deepseek/") || m.key === p.model).map((m) => h`<option value="${m.key}">${m.ready ? "Configured" : "Requires authentication"}</option>`)}</datalist>
+		<label>Thinking<select name="thinking">${data.levels.map((level) => h`<option ${p.thinking === level && "selected"}>${level}</option>`)}</select></label></div>
+		<p id="model-note" class="fine">${ready ? "Provider configured in Pi." : "Check this provider’s credentials in Pi before dispatch."} Enter any registered provider/model.</p>
+		${
+			this.name !== "lead" &&
+			h`<label>Team<input name="team" list="teams" placeholder="Engineering" value="${p.team}" maxlength="120"></label>
+		<datalist id="teams">${teams.map((team) => h`<option>${team}</option>`)}</datalist>`
+		}
+		<label>Short description<input name="purpose" value="${p.purpose}" maxlength="120" placeholder="When the lead should use this role"></label>
+		<label>Instructions<textarea name="instructions" rows="5">${p.instructions}</textarea></label>
+		<h3>Capabilities</h3>${checks("capabilities", data.capabilities, p.capabilities)}
+		<h3>Workspace tools</h3>${checks("tools", data.tools, p.tools)}
+		<p class="fine">Workspace permissions still apply. Live leads delegate edits and shell commands.</p>
+		${
+			this.name !== "lead" &&
+			h`<details><summary>Cross-team delegation</summary><p class="fine">Delegating roles can call their team and these additional roles.</p>${checks(
+				"alsoCalls",
+				names.filter((n) => n !== "lead" && n !== this.name),
+				p.alsoCalls ?? [],
+			)}</details>`
+		}
+		<label>Concurrent children across all roles<input name="limit" type="number" min="1" step="1" value="${data.limit}" placeholder="Unlimited · lead manages the queue"></label>
+		<div class="save-bar"><span>${this.saved ? "Saved. Start or reopen a session to apply." : this.dirty ? "Unsaved changes · applies next session" : "Shared with the CLI · applies next session"}</span><button type="button" data-cmd="discard" class="quiet" ${!this.dirty && "hidden"}>Discard</button><button class="btn primary">${icon("check", 16)} Save changes</button></div>
+		</form></div>`;
+	}
+}

@@ -11,7 +11,8 @@ export function openDatabase(home: string) {
 	db.exec("PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
 	transaction(db, () => {
 		const version = db.prepare("PRAGMA user_version").get()?.user_version;
-		if (version === 1) return;
+		if (version === 2) return;
+		if (version === 1) return sourceIndex(db);
 		if (version !== 0) throw new Error("Memory database is newer than this extension.");
 		db.exec(`
             CREATE TABLE projects (
@@ -38,8 +39,9 @@ export function openDatabase(home: string) {
             CREATE TABLE dreams (
                 project TEXT, timestamp INTEGER, model TEXT, result TEXT, tokens INTEGER, cost REAL
             );
-            PRAGMA user_version=1;
+
         `);
+		sourceIndex(db);
 	});
 	return db;
 }
@@ -55,4 +57,19 @@ export function transaction<T>(db: DatabaseSync, run: () => T): T {
 		db.exec("ROLLBACK");
 		throw error;
 	}
+}
+
+// FTS stores postings only. The full chat stays in Pi's session file. Stable keys survive VACUUM.
+function sourceIndex(db: DatabaseSync) {
+	db.exec(`
+ CREATE TABLE source_keys (
+  key INTEGER PRIMARY KEY, project TEXT NOT NULL, id TEXT NOT NULL, UNIQUE(project,id),
+  FOREIGN KEY(project,id) REFERENCES episodes(project,id) ON DELETE CASCADE
+ );
+ CREATE VIRTUAL TABLE source_search USING fts5(content, content='', contentless_delete=1);
+ CREATE TRIGGER clear_source AFTER DELETE ON source_keys BEGIN
+  DELETE FROM source_search WHERE rowid=old.key;
+ END;
+ PRAGMA user_version=2;
+ `);
 }
