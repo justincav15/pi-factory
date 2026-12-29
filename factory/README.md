@@ -233,7 +233,7 @@ Edit `~/.pi/agent/factory.json` and restart. `--agent-dir` and `PI_CODING_AGENT_
 }
 ```
 
-Custom profiles inherit from a built-in profile. They can change `model`, `thinking`, `instructions`, `tools`, and `capabilities`. The capabilities are `delegate`, `edit`, `verify` and `research`. `research` applies only to read-only assignments. Accepting or rejecting a patch needs `delegate` and `edit`. Every role can publish artifacts. Only the operator configures child models and thinking levels. Assignments choose a profile. This also applies to nested delegation. The launcher's `--model` and `--thinking` flags apply to the interactive lead. An unknown child model fails explicitly. Pi may adapt thinking levels to model support.
+Custom profiles inherit from a built-in profile. They can change `model`, `thinking`, `instructions`, `tools`, and `capabilities`. The capabilities are `delegate`, `edit`, `verify`, `research` and `workflow`. `research` applies only to read-only assignments. `workflow` lets a delegating role start [ready-made workflows](#ready-made-workflows). Accepting or rejecting a patch needs `delegate` and `edit`. Every role can publish artifacts. Only the operator configures child models and thinking levels. Assignments choose a profile. This also applies to nested delegation. The launcher's `--model` and `--thinking` flags apply to the interactive lead. An unknown child model fails explicitly. Pi may adapt thinking levels to model support.
 
 Use `purpose` for a short description the parent sees when choosing a role. The main lead can call every child role. Other delegating roles can call members of their own `team` (default `Engineering`) and named exceptions listed in `alsoCalls`. For example, a research lead with `"alsoCalls": ["reviewer"]` can request an engineering review. Team membership never grants tools or write access.
 
@@ -242,6 +242,7 @@ The [permission rules](core/permissions.ts) combine the profile, workspace and a
 The following settings are optional.
 
 - `maxConcurrentChildren` optionally limits active children across the session tree. Without it, all eligible assignments can run in parallel. Explicit limits still apply. Dependencies, deferrals and unanswered decisions still block related work. Waiting on a question or other children releases the slot, so a domain lead can supervise workers even at a limit of one. Queued live edits acquire a slot before creating a private worktree. At capacity, eligible work uses priority, a boost for dependencies and waiting time. Priority changes never preempt running children. The execution limit does not cap disk usage or total spend.
+- `workflowLimits` caps [ready-made workflows](#ready-made-workflows). The defaults are `{"workersAtOnce":12,"workers":100,"costUsd":5,"sessionCostUsd":20}`. The first three apply to each workflow, and the last one covers every workflow in the session. At a limit a workflow starts no more workers, keeps what is finished and reports what is left. Workers already running can finish, so spending can pass a limit slightly. Usage without a reported price counts at ten cents per million tokens.
 - `verifyTimeoutMinutes` stops a `verify` command that runs longer, together with every process it started, and records it as a failed check. Processes a check leaves running in the background are also stopped when it ends. The default is 30 minutes. A request that cannot start a command, such as one with no command and no required check, keeps the previous result.
 - `requiredChecks` maps the absolute path of the original checkout root to an exact command. A configured job can run `{"action":"verify"}` to use it. Other checks can still run. Only a successful required command on the current combined tree permits `finish`. With no mapping, the lead chooses the command. Configuration comes from the agent directory. Restart after edits.
 
@@ -249,8 +250,8 @@ The following settings are optional.
 
 | Default profile | Workspace | Job actions | Can delegate |
 | --- | --- | --- | --- |
-| Lead | Read and coordinate live, direct edits in foreground | All actions | Yes |
-| Domain lead | Private editable worktree | Publish, snapshot, accept, reject, verify | Yes |
+| Lead | Read and coordinate live, direct edits in foreground | All actions | Yes, and can start workflows |
+| Domain lead | Private editable worktree | Publish, snapshot, accept, reject, verify | Yes, and can start workflows |
 | Worker | Private editable worktree | Publish, snapshot, verify | No |
 | Scout | Read-only | Publish | No |
 | Reviewer | Read-only by default | Publish, and verify in a snapshot | No |
@@ -265,6 +266,7 @@ Tools follow the active role and mode.
 | `research` | Read-only assignments with the `research` capability can query a configured source and save cited evidence |
 | `job` | Create, select, reopen, initialize, publish, snapshot, accept (a batch), reject, verify, or finish within the caller's capabilities |
 | `delegate` | Launch parallel assignments with shared or individual inputs. The live lead always gets IDs immediately |
+| `workflow` | The lead and domain leads can start a [ready-made workflow](#ready-made-workflows). Returns a run ID that `inspect`, `message` and `cancel` accept |
 | `inspect` | Show load and outstanding work (open jobs, live or undecided agents, recent artifacts and omitted counts), filter by `work`, `impact`, `active`, `patches`, `attention`, `stale` or `all`, or page through an ID, trace or prior tool result |
 | `await_results` | Poll at the live lead. Other parents can wait for selected children, any result or all results. Returns early when a child asks a question |
 | `ask` | A child waits for its parent. A live root records a question for you and keeps working |
@@ -289,6 +291,7 @@ A request can exist before it needs a branch. The following are example tool cal
 | Find existing owners | `inspect {"filter":"impact","paths":["src/client"]}` |
 | Delegate design without writes | `delegate {"work":"work-a","assignments":[{"profile":"domainLead","workspace":"read","objective":"Resolve the cursor contract and publish a kickoff"}]}` |
 | Bind that request after planning | `job {"action":"create","work":"work-a","objective":"Pagination"}` |
+| Try a hard fix several ways | `workflow {"name":"race","work":"work-a","task":"Fix the cursor","check":"npm test -- pagination"}` |
 | Start fresh with a reviewed revision | `delegate {"work":"work-a","inputs":["a-plan@2"],"assignments":[{"profile":"domainLead","objective":"Implement and verify the contract"}]}` |
 | Revise a live request | `work {"action":"update","id":"work-a","request":"Cover empty last pages","priority":"urgent"}` |
 | Add dependent work to the same branch | `work {"action":"create","jobId":"job-a","request":"Update the CLI","after":["work-a"]}` |
@@ -326,6 +329,42 @@ For the pagination example, suppose `work-a` is bound to the pagination job and 
 Only `profile` and `objective` are required per assignment. Use `scope` for allowed file or directory paths, `references` for examples and individual `inputs` for additional evidence. Editable children receive independent worktrees from one parent snapshot. A read-only reviewer has no shell. For isolated tests, give the reviewer `workspace: "snapshot"` and one exact patch reference from a worker or `job snapshot`.
 
 The live lead always receives the launch IDs or errors immediately in request order. For a child or foreground lead, with `wait: true` a successful launch returns collected `results` and `outstanding` IDs, waking early on a question. A launch error returns the launch list immediately. Successful siblings keep running. Use `await_results` to continue after a question or collect detached work. Large digests retain questions, problems and patch IDs. Inspect individual runs for exact evidence.
+
+### Ready-made workflows
+
+One worker handles an ordinary task. A workflow runs several workers through fixed steps when a task has one of these shapes. Code decides what happens next and the harness runs every check itself, so the lead gets one result and one wake instead of a report from each worker.
+
+| Workflow | Use it when | What happens |
+| --- | --- | --- |
+| `fan_out` | There are many different pieces | One worker per item. Patches are merged and checked together, or findings become one report |
+| `migrate` | The same change is needed in many places | Workers find every place and change one tricky case. After the lead approves that example, the rest follow in small checked batches |
+| `race` | One hard task has a check that fails now | Several workers try it. The first patch to pass wins and the rest stop. If none pass, a second round sees the failures |
+| `repair` | A command keeps failing | Workers fix and rerun it until it passes or two rounds make no progress. A round that leaves more failing lines is never merged |
+| `write_tests` | There is no reliable check yet | One worker writes tests and others try to get wrong code past them. Returns only the tests and the command that runs them |
+| `review` | A patch or plan is risky | Workers try to break it, check project rules and look for weakened tests. Others try to disprove each concern |
+| `sweep` | Every case of something must be found | Workers search in rounds until two find nothing new, and others try to disprove each case |
+| `diagnose` | A bug has no known cause | Workers propose causes from different evidence, and others test each one in an isolated copy |
+
+For example, this call races three workers on the pagination fix.
+
+```json
+{
+  "name": "race",
+  "work": "work-a",
+  "task": "Follow the cursor across empty pages.",
+  "scope": ["src/client.ts"],
+  "check": "npm test -- pagination"
+}
+```
+
+- **The check decides.** `race`, `repair` and `migrate` need a command that passes only when the work is right. It runs for each attempt, one at a time, so keep it focused. `race` refuses a check that already passes. Use `write_tests` when none exists.
+- **Tests stay fixed.** `race` and `repair` discard a patch that changes tests or test settings unless `scope` names those files. A broad scope such as `src` does not count.
+- **The result is an ordinary patch.** Review it and accept it like any worker's. If a combined check still fails, the workflow says so and the job cannot finish until it passes.
+- **Questions come to whoever started it.** They arrive one at a time. A `migrate` example waits for Approve, Stop or what to change. A message to a running workflow reaches its current and later workers.
+- **Roles still choose the models.** Set `role` to use another configured role. `review` prefers the hybrid preset's `fastReviewer` when it exists.
+- **Attempts are cleaned up.** After a success, the copies of attempts it set aside are removed and their patches stay readable. After a failure, every copy stays for inspection.
+
+The board shows a workflow with its current step above its workers. **Activity** and `/report session` list how often each one ran, how many completed and what they cost. A workflow interrupted by a restart has to be started again. Agents cannot write their own workflows yet.
 
 ### Choosing a delivery mode
 

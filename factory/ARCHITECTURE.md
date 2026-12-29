@@ -11,6 +11,7 @@ pi-factory → launch.mjs → index.ts → pi/session.ts → pi/journal.ts → c
                             │
                         pi/tools.ts
                             ├── delegate, await_results, ask, message, cancel → core/factory.ts
+                            ├── workflow → core/workflow.ts → core/workflows/ → workers through core/factory.ts
                             ├── work → core/work.ts → requests, decisions and dependencies
                             ├── job → pi/job-tool.ts → core/operations.ts → core/jobs.ts
                             └── inspect → core/views.ts
@@ -58,6 +59,29 @@ The chat is available between lead turns. In TUI and RPC, the root returns after
 
 On session shutdown Factory cancels its tasks and waits for cleanup. On replay the reducer reconstructs state without invoking a provider or resubmitting a command. Unfinished operations and runs appear as interrupted. An unanswered decision stays pending. A later answer remains available to a replacement even when the original session is gone. Pi tree navigation is blocked while live tasks own workspaces.
 
+## Ready-made workflows
+
+A workflow is a child run whose executor is code. `Factory.execute` calls [`runWorkflow`](core/workflow.ts) when an assignment names one, and the host's model runner otherwise. Everything else about the run is ordinary. It has an ID, a private worktree, a parent, pins, questions, a report and at most one candidate patch. Its workers are its own child runs, so scopes, patch acceptance, cancellation and cost attribution need no second implementation. Notifications only follow the lead's direct children, which is why one workflow causes one wake.
+
+[define.ts](core/workflows/define.ts) holds the fields a lead can send and the `Workflow` shape. Each file in [workflows/](core/workflows/) states when to use it, which fields it needs, its default roles and workspace, and its steps. The [tool](pi/workflow-tool.ts) builds its description from those definitions. The steps only use `WorkflowRun`.
+
+| Step | What the engine guarantees |
+| --- | --- |
+| `agent` | Starts one worker with the workflow's current pins and returns an outcome. A failed, refused or skipped worker is an outcome and never an exception. Limits are checked before each start |
+| `check` | Runs a command in a worker's copy and saves the output as evidence. One check runs at a time per workflow |
+| `verify` | Records a check on the workflow's own patch. It reuses a pass only for the same command and tree |
+| `problem` | Says why an attempt cannot be kept. It covers a failed worker, no changes, changed tests and a failed check |
+| `merge`, `discard` | Accept a patch, or set a worker aside. A set-aside run is marked `unused` and never counts as rejected work |
+| `ask` | Asks the parent. A run can have one open question, so workers and the workflow take turns. A question from a stopped worker is withdrawn |
+
+- The whole run waits outside the execution slots. A workflow holding a slot would block its own workers at a limit of one.
+- `resolveProfile` gives a workflow an internal profile with the starter's team and callable roles. It lacks the `workflow` capability. `assignmentBatch` requires that capability to start one, whichever way the assignment arrives, and removes it from every child of a role that lacks it. Nothing under a workflow can therefore start another, even when its workers are domain leads.
+- The first worker of each kind starts alone. Its siblings follow after its first response or five seconds, so they can reuse the cached start of its prompt.
+- A worker can owe data in a set format through `assignment.output`. `submit_result` carries the schema, Pi rejects a mismatch in the same turn and the engine checks it again. The saved report keeps the data and the journal does not.
+- `settle` gives every leftover patch a decision, because a parent cannot finish without one. It removes set-aside worktrees only after a success.
+
+To add a workflow, write one file, add its name in [define.ts](core/workflows/define.ts) and register it in [index.ts](core/workflows/index.ts). Give it a situation that no other workflow covers, and test one success and one case where nothing worked. Every entry lengthens the lead's tool description, so remove one that the report shows nobody uses.
+
 ## Host boundary
 
 `core/` and `workspace/` import nothing from Pi. They depend on Git, Node, `yaml` for role files and two ports. `FactoryHost` runs a child, runs a verification command and reports new lead checks. The journal is the list of `JournalEntry` records a `SessionState` replays, plus the `append` callback for new changes. The adapters under `factory/pi/` handle child sessions, tools, the user dialog, slash commands, lead usage measurement and the mapping to Pi session entries. Another runtime, such as one child process per assignment, is a second implementation of `FactoryHost.execute` and does not change the core.
@@ -73,6 +97,7 @@ On session shutdown Factory cancels its tasks and waits for cleanup. On replay t
 | How does an assignment start, finish or stop? | [core/assignments.ts](core/assignments.ts) resolves inputs, scope, profile and worktree. [core/scheduling.ts](core/scheduling.ts) manages priority and aging across execution slots. [core/factory.ts](core/factory.ts) owns live tasks, parent relationships, collection, questions, steering and cancellation. |
 | Where do model calls happen? | [pi/child-session.ts](pi/child-session.ts) starts a Pi SDK session per child with Pi's public `DefaultResourceLoader`, selects its model, records usage, settles questions and results, and returns a missing result or out-of-scope edits to the child for repair. Pi runs the root conversation. |
 | Where do I change instructions or context size? | Role instructions are in [roles/](roles/). Shared prompt text and follow-ups are `## key` sections in [prompts/](prompts/), read by [pi/prompts.ts](pi/prompts.ts) with `{name}` placeholders. [pi/context.ts](pi/context.ts) selects sections for each role and workspace, projects stable previews of routine output and defines the `submit_result` tool that ends a child's turn. [core/views.ts](core/views.ts) prepares summaries, inspection results and continuation data. |
+| How does a workflow run, and how do I add one? | [core/workflow.ts](core/workflow.ts) is the engine and [core/workflows/](core/workflows/) has one file per workflow. [pi/workflow-tool.ts](pi/workflow-tool.ts) offers them to leads. See [ready-made workflows](#ready-made-workflows). |
 | What makes work eligible for a commit? | [core/jobs.ts](core/jobs.ts) creates and reopens jobs, publishes snapshots, accepts or rejects candidates, verifies and finishes. |
 | When are worktrees removed? | `releaseWorktree` in [workspace/git.ts](workspace/git.ts) removes a child's worktree once its patch is accepted or it changed nothing. [core/cleanup.ts](core/cleanup.ts) coordinates live cleanup at lead settlement, selection or operation changes and shutdown. New workspace access waits for cleanup. It also plans and applies the operator's `/prune`. `Factory.workspaceFor` restores a committed job's worktree from its branch on demand. |
 | How are files protected and patches applied? | [workspace/scope.ts](workspace/scope.ts) checks paths. [pi/workspace-tools.ts](pi/workspace-tools.ts) passes Pi's write and edit tools file operations that check the exact resolved target before writing. [workspace/git.ts](workspace/git.ts) manages worktrees, shared links, private indexes and commits. Every Git call is asynchronous because the lead and all children share one process. [workspace/patches.ts](workspace/patches.ts) captures, checks and applies diffs. |
@@ -161,6 +186,7 @@ Factory uses only Pi's public exports, so it runs against the pinned npm release
 | [permissions.test.ts](test/permissions.test.ts) | Model defaults, profile overrides, workspace restrictions, tool schemas and instructions |
 | [state.test.ts](test/state.test.ts) | Session replay, run update deltas, legacy full run records, usage totals, report storage and interrupted writes |
 | [command.test.ts](test/command.test.ts) | Verification output, exit codes, abort and process-group timeout |
+| [workflow.test.ts](test/workflow.test.ts) | Every ready-made workflow with a success and a failure, plus limits, questions, steering, cancellation, cleanup, domain leads and typed results from real Pi sessions |
 | [work.test.ts](test/work.test.ts) | Live intake, priority, blocked edits, amendments, grouped questions, interrupted work, operation ordering, deferred and cancelled work, steering versus answers, shared requirements and inline quick actions |
 | [research.test.ts](test/research.test.ts) | Trust, the research capability, endpoint validation, query encoding, bounded previews and cited evidence without network access |
 | [pi.test.ts](test/pi.test.ts) | Message projection, SDK sessions, tool visibility, usage and child self-repair |
