@@ -6,19 +6,24 @@ Start with [bin/pi-factory](bin/pi-factory). It resolves the repository path and
 bin/pi-factory
   └─ factory/launch.mjs
        ├─ memory <command>  → pi-memory/cli.ts → memory commands, no chat
-       └─ chat              → pinned @earendil-works/pi-coding-agent from node_modules
-                              ├─ factory/index.ts    → one Factory per Pi branch
-                              └─ pi-memory/index.ts  → one memory switch per saved chat
+       ├─ ui                → factory/ui/server.ts → factory/ui/workspace.ts → Pi SDK
+       └─ terminal          → pinned Pi CLI
+
+Pi SDK and CLI
+  ├─ factory/index.ts      → one Factory per Pi branch
+  └─ pi-memory/index.ts    → one memory switch per saved chat
 ```
 
-The [Factory operating policy](factory/OPERATING-POLICY.md) governs live work. `pi-factory ui` opens the same live session adapter through [the local workspace](factory/ui/workspace.ts).
+The [Factory operating policy](factory/OPERATING-POLICY.md) governs live work. The [browser workspace](factory/README.md#browser-workspace) opens one live Pi session on loopback. The browser presents the same saved work, decisions and evidence as the terminal. The lead owns the queue in both interfaces.
 
 ## Where to make a change
 
 | Change | Read first | Check |
 | --- | --- | --- |
 | Profiles, model defaults, shared paths and required checks | [Roles](factory/roles/), [Factory config](factory/core/config.ts) and [example](factory/factory.example.json) | [Permissions](factory/test/permissions.test.ts) |
-| Live work and user decisions | [Work and decisions](factory/core/work.ts), [per-job operations](factory/core/operations.ts) and [lead notifications](factory/pi/notifications.ts) |
+| Live work and user decisions | [Work and decisions](factory/core/work.ts), [per-job operations](factory/core/operations.ts) and [lead notifications](factory/pi/notifications.ts) | [Work](factory/test/work.test.ts) and [coordination](factory/test/coordination.test.ts) |
+| Browser workspace, workstreams and role editor | [Server](factory/ui/server.ts), [session adapter](factory/ui/workspace.ts), [board index](factory/ui/client/workstreams.ts) and [settings](factory/ui/settings.ts) | [UI](factory/test/ui.test.ts) and [board](factory/test/board.test.ts) |
+| Strata, context and source citations | [Context](factory/ui/context.ts), [viewer](factory/ui/client/strata.ts), [memory handler](pi-memory/src/pi/strata.ts) and [source reader](pi-memory/src/pi/sources.ts) | [Strata](pi-memory/test/strata.test.ts) and [UI](factory/test/ui.test.ts) |
 | Role boundaries, dispatch, questions and cancellation | [Assignment preparation](factory/core/assignments.ts), [execution slots](factory/core/scheduling.ts) and [live tasks](factory/core/factory.ts) | [Delegation](factory/test/delegation.test.ts) and [orchestration](factory/test/orchestration.test.ts) |
 | Patch acceptance, verification, commits | [Jobs](factory/core/jobs.ts) and [Git operations](factory/workspace/git.ts) | [Jobs](factory/test/jobs.test.ts) |
 | Pi tools, session restore, model context, usage | [Factory lifecycle](factory/index.ts), [session wiring](factory/pi/session.ts) and [journal](factory/pi/journal.ts) | [SDK](factory/test/pi.test.ts), [reports](factory/test/report.test.ts) and [CLI](factory/test/cli.test.ts) |

@@ -1,57 +1,94 @@
 # Pi Factory
 
-Run `pi-factory` in a trusted project. Send new requests to the lead while agents are working. The lead can amend an assignment, start independent work, defer a request, or queue it behind a dependency. Related changes can share a verified local task branch. The lead stays in one Pi process and delegates even small edits in live mode.
+Run `pi-factory ui` in a trusted project for the [browser workspace](#browser-workspace), or `pi-factory` for the terminal. Send new requests to the lead while agents are working. The lead can amend an assignment, start independent work, defer a request, or queue it behind a dependency. Related changes can share a verified local task branch. The lead stays in one Pi process and delegates even small edits in live mode.
 
 The [harness map](../HARNESS.md) connects both extensions and their storage. The [Factory maintainer guide](ARCHITECTURE.md) maps each responsibility to its source and tests, follows one patch from assignment to commit, and explains recovery.
 
 ## Start here
 
-This repository pins Pi 1.10.0 from npm. Run `./setup.sh` from the repository root once (see the [root README](../README.md)). The launcher loads Factory and, when present, the sibling [Pi Memory package](../pi-memory/README.md). Ordinary Pi can install that package independently.
+Follow the [quick start](../README.md#quick-start) to install the pinned Pi release and sign in. The launcher loads Factory and the sibling [Pi Memory package](../pi-memory/README.md) when present. The default roles use OpenAI. Keep credentials in Pi’s credential store or your environment, outside `factory.json`.
 
-Use an OpenAI API key through `OPENAI_API_KEY` or save it with Pi's interactive prompt. The default profiles use the `openai` provider. Account access to the configured models is required. Keep credentials out of `factory.json`.
+Run one of these commands from the project you want the agents to work on.
 
-```sh
-pi-factory auth login openai --api-key
-pi-factory auth check --provider openai --no-refresh
-cd /path/to/project
-pi-factory
-```
+| Command | Session |
+| --- | --- |
+| `pi-factory ui` | Start a fresh chat in a local browser workspace |
+| `pi-factory ui --continue` | Open the most recent session for this directory, or start a new chat if none exists |
+| `pi-factory` | Start Pi in the terminal with Factory’s live lead |
+| `pi-factory --resume` | Choose a saved session in the terminal |
+| `pi-factory --help`, `pi-factory ui --help`, `pi-factory memory --help` | Inspect the commands for each interface |
 
-For a first run, try a read-only request.
-
-> Have a scout locate the pagination code and its tests. Tell me how the client treats an empty page with a continuation cursor. Cite file paths and flag any uncertainty.
-
-For implementation, try a task with a specific acceptance criterion.
-
-> Fix pagination for empty pages that still have a cursor. Keep the public interface stable. Plan the change and decide whether a second opinion would help. Delegate independent work where useful. Run regression tests, then report the task branch, commit, and evidence.
-
-The lead might inspect the API, publish a short plan, and ask a reviewer about termination conditions. It could then pass the exact plan revision to a worker editing the client and another writing the regression tests. Each gets a separate worktree. The lead accepts their patches, runs the combined checks, and commits on a local task branch. A small fix can go straight to one worker.
+Both interfaces use the same Pi sessions and role settings. Close one before opening the same chat in another process. For a separate Pi directory, put `--agent-dir /path/to/agent` before the command. That directory has its own credentials, configuration, sessions and memory.
 
 ### Browser workspace
 
-Run `pi-factory ui` from a trusted project and open the private loopback URL it prints. Keep the process running. Closing a tab leaves the session running. Ctrl+C stops it. Anyone with the URL and local access can read project data and direct agents with your permissions. Keep it private and avoid port forwarding.
+Open the complete private URL that `pi-factory ui` prints, including the part after `#`. Keep the process running. Closing a tab leaves work running. Pressing `Ctrl+C` in the terminal stops the server and its agents. Anyone with local access and the URL can read project data and direct agents with your permissions. Keep the URL private and avoid port forwarding.
 
-Preview the [work board](../docs/design/factory-board.png), [decision inbox](../docs/design/decision-inbox.png) and [Strata](../docs/design/factory-strata.png) with illustrative offline data.
+#### Send work
 
-- **Work board** accepts a mixed list or a correction in the same chat. While the lead is busy, **Steer now** delivers at the next turn boundary. Choose **Follow up** to wait until the current run settles. Queued messages appear in chat and delivered messages enter the transcript. The lead groups tasks into collapsible workstreams and decides priority, dependencies and parallelism. Expand the sidebar tree to follow delegation. Select a branch in an expanded row to inspect its worktree and cleanup status. Open a task to see its owners, acceptance criteria, branch, checks and artifacts. Open a running agent to inspect activity, steer it or cancel its subtree. A possible overlap links to the other owners. Open a proposed patch to see changes to verification files.
-- **Workstreams** open by default through five unfinished streams. Above five, the board starts with compact summaries. Press `/` to search workstreams. Expand **Agent activity** for live previews. Explicit expansion choices survive live updates. Rows needing a decision appear before urgent, active, queued and completed work. A blocked count applies only to the affected tasks. The lead controls the actual queue.
-- **Search workstreams** searches names, task text, agents and branches. Team and status filters keep each matching stream together. Column totals cover the visible streams. The inbox count always covers the chat. **Expand all** and **Collapse all** affect visible rows. Opening a matching record from session search reveals its row and clears filters if necessary. Folds and filters are local to the open chat in this tab.
-- **Decision inbox** groups questions the lead escalates. New live requests include context, at least two options with pros and cons, a recommendation and its rationale. Inspect supporting evidence when supplied, then choose an option, add a note or write your own answer. The answer becomes evidence for linked work. Previously saved decisions remain readable. Routine questions stay with the parent agent.
-- **Agent tree** shows who delegated to whom. **Activity** shows coordination, quality, throughput, concurrency, lead context, reported spend and per-run usage. **Export JSON** downloads a metadata-only report for this chat. Previews come from Pi messages and tool events. Opening the board or inspecting evidence makes no model call.
-- **Strata** shows current role instructions, system prompt sources, the last observed context when available and the bounded core memory. Personal instructions are saved to `<agent-dir>/factory-instructions.md` for the main lead in every trusted Factory project from the next turn, even with `--no-memory`. Search Topics, Skills or Source chats, follow citations, and review revisions before correcting, approving, retiring or restoring a memory. Captured visible turns come from Pi's original session files. See [memory boundaries](../pi-memory/README.md).
-- **Roles** edits the same `factory.json` the CLI reads. Changes apply when you start or reopen a session. To use the **Hybrid preset**, configure DeepSeek credentials in Pi, preview the draft and save it. It keeps the lead, domain lead and reviewer models, adds a DeepSeek Flash `fastReviewer` for independent checks unless that role already exists, assigns `deepseek/deepseek-flash` to scouts, workers, researchers and writers, and adds read-only research and writing roles. These roles use local materials and any approved `researchSources`. A writer can publish a document as an artifact without a Git job.
+Describe a goal and how you’ll know it works. Press `Enter` to send or `Shift+Enter` for a new line. A read-only request is a useful first step.
 
-Use **Session history** to return to a saved chat for this project once active work settles. `pi-factory ui --continue` opens the most recent session. You can also pass `--port 8787`, `--no-memory` or a leading `--agent-dir /path/to/agent` before `ui`. The browser process owns one live Pi session. Close the terminal session before reopening that chat in the browser. Reopening does not restart interrupted agents. Use the terminal for interactive Pi setup, project trust and Git initialization.
+> Locate the pagination code and its tests. What does the client do with an empty page that still has a continuation cursor? Cite file paths and flag uncertainty. Leave the files unchanged.
 
-### Choosing a delivery mode
+Once you know the behavior, add the implementation request to the same chat.
 
-Live leads can send `delegate` with `notify: "batch"` when independent results belong together. Ordinary successes arrive together on batch completion or after 30 seconds from the earliest held result. Questions, failures, significant findings, stale inputs and blockers bypass the hold. Use the default `asReady` for work that unblocks another assignment. In either mode the board updates continuously, results can be collected explicitly, and notifications wait while the lead is busy. Child collection and foreground behavior are unchanged.
+> Follow the cursor across empty pages. Keep the public interface stable, cover a repeated cursor and run the regression tests. Report the task branch, commit and evidence.
+
+The lead can publish a plan, ask a reviewer about termination conditions and split the client and test changes between workers. It can also send a small fix straight to one worker. While the lead is busy, **Steer now** delivers your message at the next turn boundary. **Follow up** waits until the current lead run finishes. The conversation shows queued messages and records delivered messages in the transcript.
+
+#### Follow workstreams
+
+A **workstream** groups related tasks on the [work board](../docs/design/factory-board.png). A **task** tracks an outcome, owners and dependencies. A **job** holds a Git branch for related changes. Several tasks can share a branch, and a read-only task can finish without one.
+
+| Find | Where to look |
+| --- | --- |
+| A large backlog | Up to five unfinished streams start expanded. With more, use the [compact overview](../docs/design/factory-overview.png). Expand a row to reveal its tasks. |
+| A specific task | Press `/` and search by stream, task, agent or branch. Status and team filters keep each matching stream together. `Ctrl+K` or `⌘K` searches the whole session and can reveal a filtered row. |
+| A dependency | Open a card for owners, acceptance criteria, branches, checks and artifacts. A blocked count applies only to the affected tasks. Follow overlap warnings to the other owners. |
+| A running agent | Expand a domain lead in the sidebar or open **Agent tree**. **Agent activity** shows live previews. Select an agent to inspect it, steer it or cancel its subtree. |
+| A change | Open a proposed patch to review changes to verification files. Select a branch in an expanded row to see worktree and cleanup status. |
+| Usage | **Activity** shows concurrency, lead context, tokens, quality, throughput and reported spend. **Export JSON** downloads [session metrics](#reading-a-report) without chat text. |
+
+Streams needing a decision appear first, followed by urgent, active, queued and completed work. Sorting and filters never change the lead’s queue. **Expand all** and **Collapse all** affect visible rows. The tab remembers your view for the open chat across live updates. Column counts reflect visible streams. The inbox count covers the whole chat.
+
+#### Answer a decision
+
+Open **Decisions** or the [Decision inbox](../docs/design/decision-inbox.png). The lead handles routine agent questions. For a new escalation, read the context, options, pros and cons, recommendation and rationale. Open linked tasks and supporting evidence when available. Choose an option, add a note or write your own answer. **Send decision** records your answer as evidence for linked work. **History** keeps answered and dismissed requests.
+
+#### Configure roles
+
+Open [Configure roles](../docs/design/factory-roles.png) at the bottom of the sidebar. Pick an existing role or use **New role** to start from a built-in profile. Review the model, thinking level, instructions, team, capabilities and allowed tools. **Save changes** writes the same [`factory.json`](#profiles-and-delegation) used by the terminal. Changes take effect when you start or reopen a session.
+
+To use lower-cost workers with the existing leads, follow these steps.
+
+1. Before launching the UI, run `pi-factory auth login deepseek --api-key`. Check credentials with `pi-factory auth check --provider deepseek --no-refresh`. Keep credentials for the models your other roles use.
+2. Choose **Hybrid preset → Preview hybrid preset**. The draft sets scouts, workers, researchers and writers to `deepseek/deepseek-flash`. It preserves lead, domain lead and reviewer models. It adds a Flash `fastReviewer` and research and writing roles when missing.
+3. Optionally set **Concurrent children across all roles**. Blank leaves concurrency to the lead. The limit applies across the session tree and does not cap spend.
+4. Review the draft and choose **Save changes**. After active work settles, open **Session history → New session** or reopen a saved chat.
+
+Research and writing roles can use local material and approved `researchSources`. A writer can publish a document without a Git job. Changing the scout model here leaves the [memory refinement model](../pi-memory/README.md#choose-a-dream-model) unchanged.
+
+#### Inspect context
+
+Open **Strata → Context** to compare the configured preview with the last observed request in this runtime, when available. Inspect system and role instructions, appended prompts, core memory and personal instructions separately. Personal instructions live in `<agent-dir>/factory-instructions.md`. They apply to the main lead in every trusted Factory project from the next turn, even with `--no-memory`. Use [Topics, Skills and Source chats](../pi-memory/README.md#explore-strata) for the underlying evidence.
+
+#### Troubleshoot startup
+
+| Symptom | What to check |
+| --- | --- |
+| `pi-factory` is missing or opens another checkout | Run `command -v pi-factory`. Put `~/.local/bin` first on `PATH` or use this checkout’s absolute `bin/pi-factory` path. Setup preserves existing launchers. |
+| `Invalid JSON in …/factory.json` | Compare the file named in the error with the [example](factory.example.json). Remove trailing commas or comments, then retry. `pi-factory --help` is available while you repair the file. |
+| A provider is missing or a model fails | Run `pi-factory auth check --provider openai --no-refresh` for the default provider. A `ready` result checks credentials. Confirm account access to each [role model](#profiles-and-delegation) too. |
+| Project instructions are missing | Run `pi-factory` in the terminal to review Pi’s trust prompt. Use the terminal for interactive Git initialization too. Exit before reopening the chat in the UI. |
+| The URL fails or a port is busy | Open the latest printed URL in full. Omit `--port` for an available loopback port, or use `pi-factory ui --port 8787` for a fixed one. |
+| The original checkout looks unchanged | Inspect the reported branch with `git diff HEAD...<task-branch>`. New independent jobs start at committed `HEAD`. The [worktree guide](#workspaces-and-recovery) explains review and recovery. |
+| Work stopped after a restart | Use **Session history** to open the saved chat. Inspect and reassign interrupted work. Reopening restores recorded state without restarting agents. |
 
 ### Keep working in the same chat
 
 The [Factory operating policy](OPERATING-POLICY.md) includes a worked example with four requests and the rules for delegation, decisions and cleanup.
 
-While that change is running, you might send another message.
+While the pagination fix is running, you might send another message.
 
 > Also cover an empty last page in the same fix. Start the unrelated docs typo now. Queue the CLI update until the client contract is settled. Ask me if the public return type needs to change.
 
@@ -65,7 +102,7 @@ Memory starts on for trusted, saved chats. Use `pi-factory --no-memory` before t
 
 Use `/memory status` to inspect the queue, `/memory core` to preview the primary context and `/memory help` for commands. Storage is private to the Pi agent directory. Children get read-only access to matching project documents. The memory extension also works without Factory.
 
-Memory curates itself. `setup.sh` configures the scout model as the dream model with a six-hour timer, so it learns from your chats and prunes stale knowledge without approvals. Use `/memory configure provider/model 6` to choose another model, or add `--manual` for manual runs only. See [configuration, evidence and privacy](../pi-memory/README.md).
+On first install, `setup.sh` selects the scout model for memory refinement. With a working systemd user session, the model processes eligible excerpts every six hours. This can incur charges. Otherwise, run `/memory dream` manually in the terminal. Use `pi-factory memory unschedule` to stop scheduled runs without turning off chat memory. See [configuration, evidence and privacy](../pi-memory/README.md).
 
 ### One-shot and resumed sessions
 
@@ -224,15 +261,14 @@ Queued live edits check their effective plan, request and decision inputs before
 
 Use the returned IDs. `after` controls admission and never merges branches. It can be replaced with `[]`. A cancelled prerequisite shows as `<id>:cancelled` until the lead changes the dependency. New links to cancelled work are rejected. `defer` pauses admission, including reacquisition after a wait. A running agent can still reach its next wait or finish. Use `work complete` with an artifact reference, such as a scout's report, as evidence for read-only outcomes. Deferred work never blocks `job finish`. The commit releases it for a later job, and `update` with `jobId` binds it again. On a shared branch the lead can mark a prerequisite complete after verifying its contribution. A final `job finish` checks the combined tree and closes remaining reconciled work.
 
-
 For substantial work, write the decisions once. Publish a plan with the interface, reasons, examples, failure cases, unknowns and checks that matter to downstream workers. Use a domain lead where an area needs its own design judgment. Group a long list of requests by file ownership and account for every item. For example, twenty UI fixes touching four components might need four workers. Tightly coupled changes can stay with one owner.
 
-For the pagination example, suppose `job publish` returned `a-123@1`. The following `delegate` call shares that plan with two workers.
+For the pagination example, suppose `work-a` is bound to the pagination job and `job publish` returned `a-123@1`. The live lead can send that exact plan to two workers in one `delegate` call.
 
 ```json
 {
+  "work": "work-a",
   "inputs": ["a-123@1"],
-  "wait": true,
   "assignments": [
     {
       "profile": "worker",
@@ -252,7 +288,11 @@ For the pagination example, suppose `job publish` returned `a-123@1`. The follow
 
 Only `profile` and `objective` are required per assignment. Use `scope` for allowed file or directory paths, `references` for examples and individual `inputs` for additional evidence. Editable children receive independent worktrees from one parent snapshot. A read-only reviewer has no shell. For isolated tests, give the reviewer `workspace: "snapshot"` and one exact patch reference from a worker or `job snapshot`.
 
-The default reply lists each launch ID or error in request order. For a child or foreground lead, with `wait: true` a successful launch returns collected `results` and `outstanding` IDs, waking early on a question. A launch error returns the launch list immediately. Successful siblings keep running. Use `await_results` to continue after a question or collect detached work. Large digests retain questions, problems and patch IDs. Inspect individual runs for exact evidence.
+The live lead always receives the launch IDs or errors immediately in request order. For a child or foreground lead, with `wait: true` a successful launch returns collected `results` and `outstanding` IDs, waking early on a question. A launch error returns the launch list immediately. Successful siblings keep running. Use `await_results` to continue after a question or collect detached work. Large digests retain questions, problems and patch IDs. Inspect individual runs for exact evidence.
+
+### Choosing a delivery mode
+
+Live leads can send `delegate` with `notify: "batch"` when independent results belong together. Ordinary successes arrive together on batch completion or after 30 seconds from the earliest held result. Questions, failures, significant findings, stale inputs and blockers bypass the hold. Use the default `asReady` for work that unblocks another assignment. In either mode the board updates continuously, results can be collected explicitly, and notifications wait while the lead is busy. Child collection and foreground behavior are unchanged.
 
 ### Revisiting a decision
 
@@ -274,7 +314,7 @@ To decline a patch, call `job` with `{"action":"reject","id":"run-123","reason":
 
 ## Rebuild and test
 
-Use Linux, Bash, Git, Node 26 or later, npm, `fd`, and `rg`. Set a local Git author identity for task commits. From the repository root:
+Use the [quick start prerequisites](../README.md#quick-start). Run these commands from the repository root.
 
 ```sh
 ./setup.sh

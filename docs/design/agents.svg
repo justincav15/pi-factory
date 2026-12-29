@@ -1,0 +1,47 @@
+<!-- The delegation tree and role icons from the Pi Factory welcome screen. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 110" width="256" height="110" fill="none">
+  <title>A lead coordinating a scout, worker, domain lead, reviewer and writer</title>
+  <defs>
+    <g id="tile">
+      <rect width="36" height="36" rx="11" fill="#171920"/>
+      <rect x=".6" y=".6" width="34.8" height="34.8" rx="10.4" fill="currentColor" fill-opacity=".10" stroke="currentColor" stroke-opacity=".35" stroke-width="1.2"/>
+    </g>
+    <path id="eyes" d="M15 17v3m6-3v3" stroke="#171920" stroke-linecap="round" stroke-width="2.6"/>
+  </defs>
+  <path d="M128 44v30M18 74v-5q0-10 10-10h200q10 0 10 10v5M73 74V59m110 15V59" stroke="#868d9d" stroke-width="1.5"/>
+  <g transform="translate(105 0) scale(1.278)" color="#bea4ff">
+    <use href="#tile"/>
+    <path fill="currentColor" d="M10 15l4-4h8l4 4v9l-4 3h-8l-4-3Z"/>
+    <path stroke="currentColor" stroke-width="2" d="M14 12V8m8 4V8"/>
+    <use href="#eyes"/>
+  </g>
+  <g transform="translate(0 74)" color="#7cb6fc">
+    <use href="#tile"/>
+    <path fill="currentColor" d="M8 19l4-7h12l4 7-3 6H11Z"/>
+    <path stroke="currentColor" stroke-width="2" d="M18 12V8"/>
+    <use href="#eyes"/>
+  </g>
+  <g transform="translate(55 74)" color="#f4af69">
+    <use href="#tile"/>
+    <path fill="currentColor" d="M9 15q0-3 3-3h12q3 0 3 3v10H9Z"/>
+    <path stroke="currentColor" stroke-width="2" d="M13 26v2m10-2v2m-5-16V9"/>
+    <use href="#eyes"/>
+  </g>
+  <g transform="translate(110 74)" color="#70d1ba">
+    <use href="#tile"/>
+    <path fill="currentColor" d="M10 14h3v-3h10v3h3v11H10Z"/>
+    <path stroke="currentColor" stroke-width="2" d="M8 17v5m20-5v5"/>
+    <use href="#eyes"/>
+  </g>
+  <g transform="translate(165 74)" color="#e59cbf">
+    <use href="#tile"/>
+    <path fill="currentColor" d="M9 13l9-4 9 4v8l-9 7-9-7Z"/>
+    <use href="#eyes"/>
+  </g>
+  <g transform="translate(220 74)" color="#d2cc82">
+    <use href="#tile"/>
+    <path fill="currentColor" d="M10 13h16v10l-4 4H10Z"/>
+    <path stroke="currentColor" stroke-width="2" d="M13 9h10"/>
+    <use href="#eyes"/>
+  </g>
+</svg>

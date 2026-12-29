@@ -2,7 +2,7 @@
 
 Pi Memory is a standalone Pi extension. It surfaces a small set of essential facts and makes other observations, procedures and possible improvements searchable. It works in plain Pi and Pi Factory. Use Node 26 or later with SQLite FTS5 and Pi 1.10.0 or a compatible version.
 
-The [maintainer guide](ARCHITECTURE.md) follows one fact through capture, both dream passes and recall. It maps the source files to storage, policy and tests.
+In the [Factory browser](../factory/README.md#browser-workspace), open [Strata](#explore-strata) to inspect what reaches a model and why. The [maintainer guide](ARCHITECTURE.md) follows one fact through capture, both dream passes and recall. It maps the source files to storage, policy and tests.
 
 ## Start with one chat
 
@@ -15,7 +15,7 @@ pi install /absolute/path/to/pi-memory
 
 The first command tries the package once. The second installs it for future Pi sessions. If using an archive, extract it and point Pi at the directory containing `package.json`.
 
-**New trusted, saved chats start with memory on.** Run `/memory off` to stop recall and capture for this chat. Use `/memory on` to start again. The switch follows the session ID across restarts and tree navigation. The terminal displays `memory off` while inactive. To start with memory off, use `pi --no-memory` after installation or `pi-factory --no-memory`.
+**New trusted, saved chats start with memory on.** Run `/memory off` to stop recall and capture for this chat. Use `/memory on` to start again. The switch follows the session ID across restarts and tree navigation. The terminal displays `memory off` while inactive. To start with memory off, use `pi-factory ui --no-memory` in the browser, `pi-factory --no-memory` in the terminal or `pi --no-memory` with the standalone package installed.
 
 - Switching off removes that chat's queued, unprocessed excerpts and invalidates any pending publication from them. A request already sent to a provider cannot be recalled.
 - Switching on captures only future turns. No history import runs on install, resume or re-enable.
@@ -34,9 +34,26 @@ Try a correction in a saved chat.
 /memory on
 ```
 
+## Explore Strata
+
+Run `pi-factory ui` in the project and select **Strata**. Inspecting memory and opening sources are local operations. [View an example topic with two citations](../docs/design/factory-strata.png).
+
+| Layer | What to inspect |
+| --- | --- |
+| **Context** | Choose a role and inspect the system prompt, appended instructions, project files and selected core memory. Compare the current preview with **Last observed** when this runtime has seen a request. |
+| **Topics** | Find a project fact or decision. Open a revision and follow its **Sources** to the original evidence. |
+| **Skills** | Read a procedure, when it applies, how to verify it and what to avoid. |
+| **Source chats** | Search eligible captured turns in this project. Open an excerpt or use **Show this chat** to see other captured ranges in that session. |
+
+Use **Correct** to publish a new revision, **Approve** to endorse one or **Retire** to withdraw it. To recover an earlier version, select it in the revision history and choose **Restore**. Earlier evidence stays attached to its original revision. Some sources can become unavailable if a chat is disabled or its session file moves.
+
+**Personal instructions** are separate from learned memory. Saving them in Context updates the main lead in every trusted Factory project on its next turn, even with memory off. Child agents do not inherit them.
+
 ## Choose a dream model
 
-Local capture, recall and explicit edits work before you configure a provider. **No scheduled or manual model calls occur until you select a dream model.** The pi-factory `setup.sh` selects the Factory scout model with a six-hour timer on first install. A configured dream sends bounded excerpts and related documents to that provider. It can incur charges for any trusted project using this Pi agent directory, including pending work captured before configuration. Pi can classify directories with no project resources as trusted without asking.
+A *dream* is a refinement pass over queued evidence. Local capture, recall and explicit edits work without a dream model. A configured dream sends bounded excerpts and related documents to the selected provider and can incur charges. The queue may contain earlier evidence from any trusted project using this Pi directory. Pi can trust directories with no project resources without prompting.
+
+On first install, Factory’s `setup.sh` selects the scout model. A working systemd user session enables scheduled refinement every six hours. Other systems get manual mode. Changing roles later leaves this setting alone. Plain Pi users choose a model explicitly. To change it and run a pass from the terminal chat, replace `provider/model` with an exact Pi model ID.
 
 ```text
 /memory configure provider/model 6
@@ -44,11 +61,20 @@ Local capture, recall and explicit edits work before you configure a provider. *
 /memory dream
 ```
 
-Replace `provider/model` with the exact Pi model ID. The default interval is six hours. The configuration command validates the model and installs one Linux systemd user timer per agent directory. The timer checks every 15 minutes. The check exits before launching Pi when no project has due work. Normal chat runs never wait for the timer. Each run drains every eligible pending episode of a project in groups of 12, so the backlog never grows across runs. Episodes that arrive during a run wait for the next one. A failed batch stops the run, keeps its evidence and the previous published version. Invalid individual proposals are dropped and the rest publish. A batch whose model output has nothing usable three times is quarantined and counted in `/memory status`, so it cannot block later evidence. `/memory requeue` returns it to the queue.
+Without `--manual`, configuration validates the model and installs one Linux systemd user timer per agent directory. The default refinement interval is six hours. The timer checks every 15 minutes. The check exits before launching Pi when no project has due work. Normal chat runs never wait for the timer. Each run processes a project’s eligible episodes in groups of 12. Episodes that arrive during a run wait for the next one. A failed batch stops the run, keeps its evidence and the previous published version. Invalid individual proposals are dropped and the rest publish. A batch whose model output has nothing usable three times is quarantined and counted in `/memory status`, so it cannot block later evidence. `/memory requeue` returns it to the queue.
 
 Use `/memory configure provider/model 6 --manual` for manual dreams only, including on systems without systemd. Use `/memory unschedule` to remove an installed timer before moving or removing the package. A scheduled run needs Pi credentials available to the user service and a provider available to headless Pi without auxiliary extensions. The model adapter never silently substitutes the chat model. A manual dream bypasses the clock and still requires eligible evidence.
 
 ## Read and manage memory
+
+Run `pi-factory memory --help` in a shell or `/memory help` in a terminal chat. The shell commands below run without opening a chat. The first shows the current project’s queue and model. The second stops scheduled refinement for this agent directory. It leaves local capture, recall and manual dreams available.
+
+```sh
+pi-factory memory status
+pi-factory memory unschedule
+```
+
+Use the following commands inside a terminal chat. The per-chat switches `/memory on` and `/memory off` need a saved chat.
 
 | Command | Effect |
 | --- | --- |
@@ -69,7 +95,7 @@ Use `/memory configure provider/model 6 --manual` for manual dreams only, includ
 | `/memory requeue` | Return quarantined episodes to the queue, for example after changing the dream model |
 | `/memory forget <id>` | Delete indexed revisions and their source excerpts, suppress the IDs and quarantine dependent documents |
 
-A shared copy is independent. To forget it, address `personal/<id>` explicitly. Deletion does not erase the original Pi sessions (including lookup results saved in them), external backups, assistant quotes or previously transmitted data. Use lowercase IDs with digits and hyphens. The checkout launcher accepts the same administrative operations, for example `pi-factory memory status` and `pi-factory memory configure --model provider/model --interval-hours 6`. Chat switches belong inside the chat.
+A shared copy is independent. To forget it, address `personal/<id>` explicitly. Deletion does not erase the original Pi sessions (including lookup results saved in them), external backups, assistant quotes or previously transmitted data. Use lowercase IDs with digits and hyphens. For a manual-only configuration from the shell, use `pi-factory memory configure provider/model 6 --manual`.
 
 ## How the three tiers work
 
