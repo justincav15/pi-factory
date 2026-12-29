@@ -310,7 +310,7 @@ async function checkTree(
 		throw error;
 	}
 	const current = () => actor !== LEAD || !job || version === workVersion(state, job);
-	const { output, ...result } = await runCheck(factory, actor, { job, cwd, command, signal, current });
+	const { output, killed: _, ...result } = await runCheck(factory, actor, { job, cwd, command, signal, current });
 	const check = { ...result, workVersion: version };
 	if (actor === LEAD) {
 		const latest = state.job(job);
@@ -337,12 +337,15 @@ interface CheckRequest {
 	current?: () => boolean;
 }
 
+/** What a check printed, and whether it was stopped before it ended. Only the check itself is recorded on a run. */
+export type CheckOutcome = Check & { output: string; killed: boolean };
+
 /** Run a command in a worktree and save what it printed. A command that changes files cannot pass. */
 export async function runCheck(
 	factory: Factory,
 	actor: string,
 	{ job, cwd, command, signal, current = () => true }: CheckRequest,
-): Promise<Check & { output: string }> {
+): Promise<CheckOutcome> {
 	const before = await git.workingTree(cwd);
 	const started = Date.now();
 	const { code, stdout, stderr, killed, truncated } = await factory.host.verify(cwd, command, signal);
@@ -362,7 +365,7 @@ export async function runCheck(
 		summary,
 		tree: before,
 	});
-	return { command, tree: before, exitCode: code, passed, evidence, durationMs, output };
+	return { command, tree: before, exitCode: code, passed, evidence, durationMs, output, killed };
 }
 
 /** Clear the actor's check and return how to put it back if nothing was run. */

@@ -4,7 +4,7 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { type Static, Type } from "typebox";
 import type { AgentProfile, Profiles } from "../core/config.ts";
 import { type AgentResult, agentResult, currentInputs, LEAD, type Run } from "../core/contracts.ts";
-import { allowedJobActions, mayCall } from "../core/permissions.ts";
+import { allowedJobActions, mayCall, mayStartWorkflows } from "../core/permissions.ts";
 import type { SessionState } from "../core/state.ts";
 import { brief } from "../core/views.ts";
 import { prompt } from "./prompts.ts";
@@ -20,13 +20,8 @@ function delegationGuidance(profiles: Profiles, sources: string[] = [], parent?:
 		: delegation;
 }
 
-/** A workflow delegates, so a role needs both capabilities. */
-export function canStartWorkflows({ capabilities }: AgentProfile) {
-	return capabilities.includes("workflow") && capabilities.includes("delegate");
-}
-
 function workflowGuidance(role: AgentProfile) {
-	return canStartWorkflows(role) ? prompt("shared", "workflows") : "";
+	return mayStartWorkflows(role) ? prompt("shared", "workflows") : "";
 }
 
 export function leadPrompt(profiles: Profiles, live = false, sources: string[] = []) {

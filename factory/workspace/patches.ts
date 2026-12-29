@@ -64,11 +64,13 @@ export async function applyIntegration(cwd: string, patch: string | Buffer, { be
 		throw new Error("Integration needs manual reconciliation. The worktree and candidate were retained.");
 }
 
-/** Whether a path looks like a test, a check script or their settings. */
+const testFile = /(^|\/)(__tests__|tests?|specs?|\.github\/workflows|ci)\/|[._-](test|spec)\.|(^|\/)test_/i;
+const checkSettings =
+	/(^|\/)\.?(check|verify|test|lint|pytest|conftest|vitest|jest|[jt]sconfig|biome|eslint(rc)?|ruff|mypy|pyright(config)?|golangci)([.-]|$)/i;
+
+/** Whether a path looks like a test, a check script, or settings that decide what a check accepts. */
 export function isCheckFile(path: string) {
-	return /(^|\/)(__tests__|tests?|specs?|\.github\/workflows|ci)\/|(^|\/)(check|verify|test|lint|pytest|vitest|jest)([.-]|$)|[._-](test|spec)\.|(^|\/)test_/i.test(
-		path,
-	);
+	return testFile.test(path) || checkSettings.test(path);
 }
 
 /** Advisory only. A removed assertion or changed runner deserves inspection, even when the suite passes. */

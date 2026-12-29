@@ -5,7 +5,7 @@ import { impact } from "./impact.ts";
 import { isReview } from "./measurements.ts";
 import type { SessionState } from "./state.ts";
 import { blockers, decisionRefs, workVersion } from "./work.ts";
-import { workflowRuns } from "./workflows/spend.ts";
+import { workflowFor, workflowWorkers } from "./workflows/runs.ts";
 
 export type RunSummary = ReturnType<typeof summarizeRun>;
 
@@ -14,8 +14,6 @@ export function brief(text: string, limit = 600) {
 }
 
 export function needsAttention(result: RunSummary) {
-	// A workflow already dealt with the attempts it did not keep.
-	if (result.unused) return false;
 	return (
 		result.status !== "completed" ||
 		result.verification?.passed === false ||
@@ -131,7 +129,7 @@ export function summarizeRun(state: SessionState, run: Run) {
 
 /** A workflow uses no model itself, so report what its workers cost. */
 function workflowView(state: SessionState, run: Run) {
-	const workers = workflowRuns(state, run.id).slice(1);
+	const workers = workflowWorkers(state, run.id);
 	return {
 		step: run.step,
 		workers: workers.length,
@@ -192,7 +190,9 @@ export function inspect(
 					verification,
 					stale,
 				}));
-		if (filter === "attention") return agents.filter(needsAttention);
+		// A workflow already dealt with its workers' results. It reports what still matters.
+		if (filter === "attention")
+			return agents.filter((agent) => needsAttention(agent) && !workflowFor(state, state.run(agent.id)));
 		if (filter === "active") return agents.filter((agent) => !state.run(agent.id).result);
 		if (actor !== LEAD) return agents;
 		if (filter === "all")

@@ -221,7 +221,7 @@ export class Strata {
 		return h`<div class="reader" data-scroll="context"><div class="strata-pane context-body">
   <div class="row context-select"><h2>Conversation context</h2><div class="spacer"></div>
   <select id="memory-agent" aria-label="Agent context"><optgroup label="Roles">${s.roles.map((r) => h`<option value="${r.name}" ${this.agent === r.name && "selected"}>${r.name === "lead" ? "Factory lead" : title(r.name)}</option>`)}</optgroup>
-  ${s.runs.length > 0 && h`<optgroup label="Assignments">${[...s.runs].reverse().map((r) => h`<option value="${r.id}" ${this.agent === r.id && "selected"}>${title(r.profile)} · ${r.id.slice(4, 8)} · ${r.objective.slice(0, 50)}</option>`)}</optgroup>`}</select></div>
+  ${s.runs.length > 0 && h`<optgroup label="Assignments">${[...s.runs].reverse().map((r) => !r.workflow && h`<option value="${r.id}" ${this.agent === r.id && "selected"}>${title(r.profile)} · ${r.id.slice(4, 8)} · ${r.objective.slice(0, 50)}</option>`)}</optgroup>`}</select></div>
   <div class="row context-mode">${p.observedAt ? h`<div class="segmented">${action("mem-observe", "Current preview", undefined, "current", p.previous ? "quiet" : "quiet selected")}${action("mem-observe", "Last observed", undefined, "last", p.previous ? "quiet selected" : "quiet")}</div>${p.previous && h`<small>${date(p.observedAt)}</small>`}` : h`<small>Current preview · No observed request in this runtime</small>`}</div>
   <section><h3>System instructions</h3>
   ${p.lead || p.previous ? block("Pi system prompt", p.system, p.systemSource) : ""}

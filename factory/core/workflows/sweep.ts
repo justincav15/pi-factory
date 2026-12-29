@@ -36,12 +36,12 @@ export const sweep = {
 		const confirmed: string[] = [];
 		const dropped: string[] = [];
 		const unchecked: string[] = [];
-		let quiet = 0;
 		let round = 0;
-		let cut = false;
-		while (quiet < 2 && round < maxRounds && !cut) {
+		/** Rounds in a row that found nothing new, and how many of those every search finished. */
+		let quiet = 0;
+		let certain = 0;
+		while (quiet < 2 && round < maxRounds) {
 			flow.step(`Round ${++round}, ${confirmed.length} confirmed`);
-			const known = [...seen];
 			const searches = await flow.parallel(methods, (method) =>
 				flow.agent({
 					role,
@@ -50,17 +50,16 @@ export const sweep = {
 						method,
 						"Give an exact path and line for each.",
 						...(scope ? [`Look only in ${scope.join(", ")}.`] : []),
-						...(known.length ? [`These are known. Report only others:\n${known.join("\n")}`] : []),
+						...(seen.size ? [`These are known. Report only others:\n${[...seen].join("\n")}`] : []),
 					],
 					output: cases,
 				}),
 			);
-			// A round nobody finished says nothing about whether cases are left.
-			if (!searches.some(({ ok }) => ok)) cut = true;
 			const fresh = searches
 				.flatMap(({ data }) => data?.cases ?? [])
 				.filter(({ where }) => !seen.has(place(where)) && seen.add(place(where)));
 			quiet = fresh.length ? 0 : quiet + 1;
+			certain = fresh.length || !searches.every(({ ok }) => ok) ? 0 : certain + 1;
 			await flow.parallel(fresh, async ({ where, what, why }) => {
 				const second = await flow.agent({
 					role,
@@ -74,12 +73,13 @@ export const sweep = {
 				else dropped.push(`Dropped: ${text}. ${second.data.reason}`);
 			});
 		}
-		const complete = quiet >= 2;
-		if (!seen.size && !complete) return { ok: false, summary: "No search finished." };
+		// A search that did not finish says nothing about what is left.
+		const complete = certain === 2;
+		if (!seen.size && !complete) return { ok: false, summary: "The search stopped before it found anything." };
 		return {
 			ok: true,
 			summary: `${count(confirmed.length, "confirmed case")} after ${count(round, "round")}. ${complete ? "The last two rounds found nothing new." : "The search stopped early, so there may be more."}`,
-			findings: [...(complete ? [] : ["The search stopped before two quiet rounds."]), ...confirmed, ...unchecked],
+			findings: [...confirmed, ...unchecked],
 			decisions: dropped,
 		};
 	},

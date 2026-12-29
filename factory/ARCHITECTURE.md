@@ -63,22 +63,22 @@ On session shutdown Factory cancels its tasks and waits for cleanup. On replay t
 
 A workflow is a child run whose executor is code. `Factory.execute` calls [`runWorkflow`](core/workflow.ts) when an assignment names one, and the host's model runner otherwise. Everything else about the run is ordinary. It has an ID, a private worktree, a parent, pins, questions, a report and at most one candidate patch. Its workers are its own child runs, so scopes, patch acceptance, cancellation and cost attribution need no second implementation. Notifications only follow the lead's direct children, which is why one workflow causes one wake.
 
-[define.ts](core/workflows/define.ts) holds the fields a lead can send and the `Workflow` shape. Each file in [workflows/](core/workflows/) states when to use it, which fields it needs, its default roles and workspace, and its steps. The [tool](pi/workflow-tool.ts) builds its description from those definitions. The steps only use `WorkflowRun`.
+[define.ts](core/workflows/define.ts) holds the fields a lead can send and the `Workflow` shape. Each workflow has one file in [workflows/](core/workflows/) that states when to use it, which fields it needs, its default roles and workspace, and its steps. The [tool](pi/workflow-tool.ts) builds its description from those definitions. The steps only use `WorkflowRun`. [runs.ts](core/workflows/runs.ts) says which runs work for a workflow. Limits, totals, the board and overlap warnings all ask it, so a workflow stands for its workers everywhere the lead looks.
 
 | Step | What the engine guarantees |
 | --- | --- |
-| `agent` | Starts one worker with the workflow's current pins and returns an outcome. A failed, refused or skipped worker is an outcome and never an exception. Limits are checked before each start |
+| `agent` | Starts one worker with the workflow's current pins and returns an outcome. A failed, refused or skipped worker is an outcome and never an exception. Limits are checked before each start. Changes in a review or experiment copy are saved as a patch, because the copy is thrown away |
 | `check` | Runs a command in a worker's copy and saves the output as evidence. One check runs at a time per workflow |
-| `verify` | Records a check on the workflow's own patch. It reuses a pass only for the same command and tree |
-| `problem` | Says why an attempt cannot be kept. It covers a failed worker, no changes, changed tests and a failed check |
-| `merge`, `discard` | Accept a patch, or set a worker aside. A set-aside run is marked `unused` and never counts as rejected work |
-| `ask` | Asks the parent. A run can have one open question, so workers and the workflow take turns. A question from a stopped worker is withdrawn |
+| `verify` | Records a check on the workflow's own patch. It reuses a result only for the same command and tree |
+| `problem` | Says why an attempt cannot be kept. It covers a failed worker, no changes, changed tests or check settings, and a failed check |
+| `merge`, `discard` | Accept a patch, or mark a run `unused` with the reason. An unused run never counts as rejected work |
+| `ask` | Asks the parent. A run can have one open question, so workers and the workflow take turns. `Factory.ask` withdraws a question once its asker is gone |
 
 - The whole run waits outside the execution slots. A workflow holding a slot would block its own workers at a limit of one.
-- `resolveProfile` gives a workflow an internal profile with the starter's team and callable roles. It lacks the `workflow` capability. `assignmentBatch` requires that capability to start one, whichever way the assignment arrives, and removes it from every child of a role that lacks it. Nothing under a workflow can therefore start another, even when its workers are domain leads.
+- `resolveProfile` gives a workflow an internal profile with the starter's team and callable roles, but without the `workflow` capability. It also removes that capability from every child of a role that lacks it. `assignmentBatch` requires it to start a workflow, whichever way the assignment arrives. Nothing under a workflow can therefore start another, even when its workers are domain leads.
 - The first worker of each kind starts alone. Its siblings follow after its first response or five seconds, so they can reuse the cached start of its prompt.
 - A worker can owe data in a set format through `assignment.output`. `submit_result` carries the schema, Pi rejects a mismatch in the same turn and the engine checks it again. The saved report keeps the data and the journal does not.
-- `settle` gives every leftover patch a decision, because a parent cannot finish without one. It removes set-aside worktrees only after a success.
+- `settle` gives every leftover patch a decision, because a parent cannot finish without one. After a success it removes unused, review and experiment copies. After a failure it keeps them all.
 
 To add a workflow, write one file, add its name in [define.ts](core/workflows/define.ts) and register it in [index.ts](core/workflows/index.ts). Give it a situation that no other workflow covers, and test one success and one case where nothing worked. Every entry lengthens the lead's tool description, so remove one that the report shows nobody uses.
 

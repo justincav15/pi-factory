@@ -1,19 +1,16 @@
 // Attack a patch or plan from several sides, then make each concern survive a second look.
-import { Type } from "typebox";
-import { count, tail, unrunnable, verdict } from "./common.ts";
+import { type Static, Type } from "typebox";
+import { count, inconclusive, tail, verdict } from "./common.ts";
 import type { Workflow } from "./define.ts";
 
 const maxChecked = 12;
-const concerns = Type.Object({
-	concerns: Type.Array(
-		Type.Object({
-			title: Type.String({ pattern: "\\S" }),
-			where: Type.String({ description: "path:line, or the part of the plan." }),
-			why: Type.String({ description: "What goes wrong, and which requirement or rule it breaks." }),
-			command: Type.Optional(Type.String({ description: "Command that fails in your copy because of this." })),
-		}),
-	),
+const concern = Type.Object({
+	title: Type.String({ pattern: "\\S" }),
+	where: Type.String({ description: "path:line, or the part of the plan." }),
+	why: Type.String({ description: "What goes wrong, and which requirement or rule it breaks." }),
+	command: Type.Optional(Type.String({ description: "Command that fails in your copy because of this." })),
 });
+const concerns = Type.Object({ concerns: Type.Array(concern) });
 const patchAngles = [
 	"Find behavior it gets wrong. Prove each case with a command that fails in your copy. You can add a test there through the shell.",
 	"Compare it with AGENTS.md, the original requirements and nearby code. Cite the exact rule each time.",
@@ -26,7 +23,7 @@ const planAngles = [
 ];
 
 export const review = {
-	help: "A patch or plan is risky. Workers try to break it, check project rules and look for weakened tests, then others try to disprove each concern. Failures the harness recorded are listed apart from unproven concerns.",
+	help: "A patch or plan is risky. Workers try to break it, check project rules and look for weakened tests, then others try to disprove each concern. Failures the harness recorded are listed apart from unproven concerns. task adds one more thing to look for.",
 	required: ["target"],
 	optional: ["task", "role", "inputs"],
 	// The hybrid preset adds a cheaper reviewer for routine checks. The lead can still name the stronger one.
@@ -47,21 +44,21 @@ export const review = {
 		if (!finished.length)
 			return { ok: false, summary: "No reviewer finished.", findings: reviews.map((r) => r.summary) };
 
-		const raised = new Map<string, { title: string; where: string; why: string; command?: string; by: string }>();
-		for (const { id, data } of finished)
-			for (const concern of data?.concerns ?? []) {
-				const key = `${concern.where}\n${concern.title}`.toLowerCase();
-				if (!raised.get(key)?.command) raised.set(key, { ...concern, by: id });
+		const raised = new Map<string, Static<typeof concern> & { by: (typeof finished)[number] }>();
+		for (const by of finished)
+			for (const found of by.data?.concerns ?? []) {
+				const key = `${found.where}\n${found.title}`.toLowerCase();
+				if (!raised.get(key)?.command) raised.set(key, { ...found, by });
 			}
 		// Look first at what can be proven.
 		const queue = [...raised.values()].sort((a, b) => Number(!!b.command) - Number(!!a.command));
-		flow.step(`Checking ${count(Math.min(queue.length, maxChecked), "concern")}`);
+		if (queue.length) flow.step(`Checking ${count(Math.min(queue.length, maxChecked), "concern")}`);
 		const proven: string[] = [];
 		const unproven: string[] = [];
 		const dropped: string[] = [];
 		await flow.parallel(queue.slice(0, maxChecked), async ({ title, where, why, command, by }) => {
-			const run = command ? await flow.check(command, by) : undefined;
-			const failure = run && !run.passed && !unrunnable(run.exitCode) ? run : undefined;
+			const run = command ? await flow.check(command, by.id) : undefined;
+			const failure = run && !run.passed && !inconclusive(run) ? run : undefined;
 			const second = await flow.agent({
 				role,
 				objective: `Try to disprove this concern about ${target}.\n${title} (${where}). ${why}`,
@@ -73,15 +70,16 @@ export const review = {
 					: [],
 				output: verdict,
 			});
-			const text = `${title} (${where}). ${why}`;
-			if (second.data?.real === false) dropped.push(`Dropped: ${title} (${where}). ${second.data.reason}`);
-			else if (failure) proven.push(`Proven: ${text} Fails with ${command} (${failure.evidence}).`);
-			else unproven.push(`Unproven: ${text}${second.ok ? "" : " Nobody finished checking it."}`);
+			const label = `${title} (${where}).`;
+			if (second.data?.real === false) dropped.push(`Dropped: ${label} ${second.data.reason}`);
+			else if (failure) {
+				// The reviewer's copy goes away, so point to the saved files the command needs.
+				const files = by.patch ? `, with the files in ${by.patch}` : "";
+				proven.push(`Proven: ${label} Fails with ${command} (${failure.evidence}${files}). ${why}`);
+			} else unproven.push(`Unproven: ${label} ${why}${second.ok ? "" : " Nobody finished checking it."}`);
 		});
 		for (const { title, where, why } of queue.slice(maxChecked))
 			unproven.push(`Unproven: ${title} (${where}). ${why} Not checked, because the list was too long.`);
-		// Reviewers can leave experiments in their copies. The harness has recorded what they showed.
-		for (const { id } of reviews) await flow.discard(id, "Review copy.");
 		const missing = reviews.length - finished.length;
 		return {
 			ok: true,

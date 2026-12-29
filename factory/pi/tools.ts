@@ -5,10 +5,10 @@ import type { AgentProfile } from "../core/config.ts";
 import { assignmentSchema, type DecisionRequest, decisionSchema, LEAD, questionSchema } from "../core/contracts.ts";
 import { targetFor } from "../core/delivery.ts";
 import type { Factory } from "../core/factory.ts";
-import { allowedJobActions } from "../core/permissions.ts";
+import { allowedJobActions, mayStartWorkflows } from "../core/permissions.ts";
 import { inspect, loadView, resultView } from "../core/views.ts";
 import { workSchema } from "../core/work.ts";
-import { canStartWorkflows, delivery, toolOutput } from "./context.ts";
+import { delivery, toolOutput } from "./context.ts";
 import { jobTool } from "./job-tool.ts";
 import { prompt } from "./prompts.ts";
 import { workflowTool } from "./workflow-tool.ts";
@@ -26,7 +26,7 @@ export function buildTools(getFactory: GetFactory, actor: string, profile: Agent
 	tools.push(inspectTool(getFactory, actor), askTool(getFactory, actor));
 	if (profile.capabilities.includes("delegate")) {
 		tools.push(...delegationTools(getFactory, actor));
-		if (canStartWorkflows(profile)) tools.push(workflowTool(getFactory, actor));
+		if (mayStartWorkflows(profile)) tools.push(workflowTool(getFactory, actor));
 		if (actor === LEAD)
 			tools.push(
 				defineTool({

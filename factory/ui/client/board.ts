@@ -44,7 +44,7 @@ function captionFor(index: BoardIndex, w: Work, item: BoardItem, owner?: Run) {
 	}
 	if (w.phase === "review") return "Patch ready for review";
 	if (w.stale) return "Check needs updating";
-	if (owner && active(owner)) return owner.objective;
+	if (owner && active(owner)) return owner.workflow?.step ?? owner.objective;
 	if (owner?.status === "cancelled" && owner.stale.length) return "Inputs changed · awaiting reassignment";
 	if (owner && ["interrupted", "failed", "cancelled"].includes(owner.status)) return `Assignment ${owner.status}`;
 	return item.lane === 2 ? "Verifying changes" : (w.schedulingNote ?? "Ready for the lead");
@@ -93,9 +93,8 @@ function teamList(s: Snapshot, runs: Run[], team: string) {
 function card(index: BoardIndex, item: BoardItem) {
 	const { work, decision, runs, lane, id } = item;
 	const live = runs.filter(active);
-	// A workflow answers for its own workers, including the attempts it stopped or set aside.
-	const workflows = new Set(runs.filter((r) => r.workflow).map((r) => r.id));
-	const owners = runs.filter((r) => !workflows.has(r.parent));
+	// A workflow answers for its workers, including the attempts it stopped or set aside.
+	const owners = runs.filter((r) => !r.within);
 	const working = owners.filter(active);
 	const owner = work ? (working.find((r) => r.status === "running") ?? working[0] ?? owners.at(-1)) : runs[0];
 	const objective = work?.objective ?? decision?.question ?? runs[0].objective;
@@ -209,7 +208,7 @@ function preview(r: Run) {
 	return h`<button class="monitor" data-cmd="inspect" data-key="${r.id}">
 	<span class="row">${bot(r.profile)}<b>${title(r.profile)}</b><small>${status(r.status)}</small></span>
 	<span class="mono">${icon("terminal", 14)} ${r.preview?.label ?? r.workspace} · ${r.id.slice(4, 8)}</span>
-	<code>${r.question?.question ?? (r.ended ? r.summary : r.preview?.text) ?? r.objective}</code>
+	<code>${r.question?.question ?? (r.ended ? r.summary : (r.preview?.text ?? r.workflow?.step)) ?? r.objective}</code>
 	<span class="row fine">${r.model.split("/").at(-1)}<small>${duration(r.elapsedMs)} · ${money(r.cost, r.priced)}</small></span>
 	</button>`;
 }

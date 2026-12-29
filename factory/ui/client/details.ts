@@ -71,10 +71,21 @@ function evidence(s: Snapshot, refs: (string | undefined)[], label = "Evidence &
 	);
 }
 function runLinks(runs: Run[]) {
-	return runs.map(
-		(r) =>
-			h`<button class="link-row" data-cmd="inspect" data-key="${r.id}">${bot(r.profile)}<span>${r.objective}<small>${title(r.profile)} · ${r.status} · ${money(r.cost, r.priced)}</small></span>${icon("right", 15)}</button>`,
-	);
+	return runs.map((r) => {
+		// A workflow's workers often share one objective. What became of each tells them apart.
+		const outcome = r.within && (r.integrated ? "kept" : r.unused && "unused");
+		return h`<button class="link-row" data-cmd="inspect" data-key="${r.id}">${bot(r.profile)}<span>${r.objective}<small>${title(r.profile)} · ${outcome || r.status} · ${money(r.cost, r.priced)}</small></span>${icon("right", 15)}</button>`;
+	});
+}
+function usage(s: Snapshot, r: Run) {
+	const { workflow } = r;
+	if (!workflow)
+		return h`<p class="fine">${r.model} · ${r.thinking} · ${duration(r.elapsedMs)} · ${num(r.tokens)} tokens · ${money(r.cost, r.priced)}</p>
+	<p class="fine">${duration(r.queueMs)} queued · ${duration(r.executionMs)} running${r.notify === "batch" ? " · Grouped results" : ""}</p>`;
+	// It uses no model itself, so show what its workers cost and where it is or stopped.
+	const priced = s.runs.every((v) => v.within !== r.id || v.priced);
+	return h`<p class="fine">Workflow · ${workflow.workers} ${workflow.workers === 1 ? "worker" : "workers"} · ${duration(r.elapsedMs)} · ${num(workflow.tokens)} tokens · ${money(workflow.cost, priced)}</p>
+	${workflow.step && r.status !== "completed" && h`<p class="fine">${active(r) ? "Now" : "Stopped at"} · ${workflow.step}</p>`}`;
 }
 export function inspector(s: Snapshot, id: string, text?: string) {
 	const a = s.artifacts.find((a) => a.key === id);
@@ -102,9 +113,7 @@ export function inspector(s: Snapshot, id: string, text?: string) {
 	<h2>${r?.objective ?? w?.objective ?? j?.objective}</h2>
 	${
 		r &&
-		h`<p class="fine">${r.workflow ? `Workflow · ${r.workflow.workers} workers` : `${r.model} · ${r.thinking}`} · ${duration(r.elapsedMs)} · ${num((r.workflow ?? r).tokens)} tokens · ${money((r.workflow ?? r).cost, r.workflow ? assignments.every((v) => v.priced) : r.priced)}</p>
-	${r.workflow?.step && h`<p class="fine">${active(r) ? "Now" : "Last step"} · ${r.workflow.step}</p>`}
-	${!r.workflow && h`<p class="fine">${duration(r.queueMs)} queued · ${duration(r.executionMs)} running${r.notify === "batch" ? " · Grouped results" : ""}</p>`}
+		h`${usage(s, r)}
 	${r.reassigns && inspect(r.reassigns, "Previous attempt")}
 	${r.work && inspect(r.work, "Parent task")}${r.parent !== "lead" && inspect(r.parent, `Delegated by ${r.parent}`)}
 	${!!r.scope?.length && h`<h3>Scope</h3><pre>${r.scope.join("\n")}</pre>`}`

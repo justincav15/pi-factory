@@ -263,9 +263,10 @@ export class Factory {
 		}
 	}
 
-	async delegate(parent: string, assignment: Assignment, target?: Target): Promise<string> {
+	/** Start one assignment. Unlike dispatch, a refusal is an error. */
+	async delegate(parent: string, assignment: Assignment, target?: Target, signal?: AbortSignal): Promise<string> {
 		this.requireCapability(parent, "delegate");
-		return this.start(await assignmentBatch(this, parent, [], target)(assignment));
+		return this.start(await assignmentBatch(this, parent, [], target)(assignment), signal);
 	}
 
 	async dispatch(parent: string, assignments: Assignment[], inputs?: string[], signal?: AbortSignal, target?: Target) {
@@ -548,6 +549,11 @@ export class Factory {
 		this.wake(run.parent);
 		try {
 			return await this.slots.wait(actor, promise, task.controller.signal);
+		} catch (error) {
+			// The asker gave up, but its run goes on. Leave nothing for the parent to answer.
+			if (signal?.aborted && !task.controller.signal.aborted)
+				this.recordAnswer(actor, "Withdrawn. No longer needed.");
+			throw error;
 		} finally {
 			task.answer = undefined;
 			task.controller.signal.removeEventListener("abort", stop);
@@ -582,13 +588,16 @@ export class Factory {
 		if (inputs.length) this.grant(actor, run, inputs, text);
 		if (inputs.some((key) => this.state.artifact(key).kind !== "decision"))
 			text += `\nUpdated inputs available via inspect: ${inputs.join(", ")}`;
-		const questions = run.questions.map((question, i) =>
-			i === run.questions.length - 1 ? { ...question, answer: text } : question,
-		);
-		this.state.updateRun(id, { questions });
+		this.recordAnswer(id, text);
 		task.answer(text);
 		// A resumed child may wait in the slot queue. Further messages are steering, not another answer.
 		task.answer = undefined;
+	}
+
+	/** Only the last question can be open. */
+	private recordAnswer(id: string, answer: string) {
+		const { questions } = this.state.run(id);
+		this.state.updateRun(id, { questions: questions.with(-1, { ...questions.at(-1)!, answer }) });
 	}
 
 	/** Steer any running descendant. A waiting child keeps its question open. */

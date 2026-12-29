@@ -4,6 +4,7 @@ import { currentInputs, type Job, LEAD, patchDisposition, type Run, runStatus } 
 import { isReview, type Measurements } from "./measurements.ts";
 import type { SessionState } from "./state.ts";
 import { workVersion } from "./work.ts";
+import { workflowFor } from "./workflows/runs.ts";
 
 export type FactoryReport = Awaited<ReturnType<typeof buildReport>>;
 
@@ -25,6 +26,15 @@ export interface LeadMeasure {
 		turnsAfterDelegation: number;
 		userQuestions: number;
 	};
+}
+
+interface WorkflowTotal {
+	runs: number;
+	completed: number;
+	workers: number;
+	unused: number;
+	cost: number;
+	priced: boolean;
 }
 
 /** An omitted job ID includes planning and investigation outside a job. */
@@ -50,11 +60,7 @@ export function reportTotals(
 	const job = jobId ? state.job(jobId) : undefined;
 	const agents = [];
 	const patches = { accepted: 0, rejected: 0, pending: 0, unreviewed: 0 };
-	const workflows: Record<
-		string,
-		{ runs: number; completed: number; workers: number; unused: number; cost: number; priced: boolean }
-	> = {};
-	const workflowOf = new Map<string, string>();
+	const workflows: Record<string, WorkflowTotal> = {};
 	let delegatedTokens = 0;
 	let delegatedCost = 0;
 	let reassignments = 0;
@@ -101,21 +107,8 @@ export function reportTotals(
 		executionMs += executing;
 		if (run.assignment.workspace === "read") readOnlyCost += run.cost;
 		const { workflow } = run.assignment;
-		const within = workflow?.name ?? workflowOf.get(run.parent);
-		if (within) {
-			workflowOf.set(run.id, within);
-			workflows[within] ??= { runs: 0, completed: 0, workers: 0, unused: 0, cost: 0, priced: true };
-			const total = workflows[within];
-			total.cost += run.cost;
-			total.priced &&= priced;
-			if (!workflow) {
-				total.workers++;
-				if (run.unused) total.unused++;
-			} else {
-				total.runs++;
-				if (run.result?.status === "completed") total.completed++;
-			}
-		}
+		const within = workflow ? run : workflowFor(state, run);
+		if (within) countWorkflow(workflows, within, run, priced);
 		// Stopping an attempt that another one beat is no failure.
 		const beaten = run.unused && run.result?.status === "cancelled";
 		if (run.result && run.result.status !== "completed" && !beaten) {
@@ -244,6 +237,22 @@ export function reportTotals(
 			leadPriced: !samples.unpriced.has(LEAD),
 		},
 	};
+}
+
+/** A ready-made workflow answers for everything its workers did. */
+function countWorkflow(totals: Record<string, WorkflowTotal>, workflow: Run, run: Run, priced: boolean) {
+	const name = workflow.assignment.profile;
+	totals[name] ??= { runs: 0, completed: 0, workers: 0, unused: 0, cost: 0, priced: true };
+	const total = totals[name];
+	total.cost += run.cost;
+	total.priced &&= priced;
+	if (run === workflow) {
+		total.runs++;
+		if (run.result?.status === "completed") total.completed++;
+	} else {
+		total.workers++;
+		if (run.unused) total.unused++;
+	}
 }
 
 /** Explicit allowlist. Job titles, commands, artifact contents and message text stay on the branch. */

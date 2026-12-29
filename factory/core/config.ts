@@ -40,8 +40,7 @@ export interface WorkflowLimits {
 
 export interface FactoryConfig {
 	profiles: Profiles;
-	/** Defaults apply to any limit left out. */
-	workflowLimits?: Partial<WorkflowLimits>;
+	workflowLimits: WorkflowLimits;
 	/** Standing operator grants, pinned to a checkout, GitHub repository and target branch. */
 	delivery?: Record<string, DeliveryTarget>;
 	maxConcurrentChildren?: number;
@@ -103,6 +102,7 @@ export function parseConfig(input: unknown, path = "factory.json"): FactoryConfi
 		profiles: structuredClone(defaultProfiles),
 		shared: [...defaultShared],
 		verifyTimeoutMinutes: defaultVerifyTimeoutMinutes,
+		workflowLimits: { ...defaultWorkflowLimits },
 	};
 	if (!isRecord(input)) throw new Error(`${path} must contain an object.`);
 	for (const field of Object.keys(input)) {
@@ -209,18 +209,23 @@ export function validRepository(name: string) {
 	return /^[a-zA-Z0-9][a-zA-Z0-9-]*\/[\w.-]+$/.test(name) && !/\/\.{1,2}$/.test(name);
 }
 
-function parseWorkflowLimits(path: string, value: unknown): Partial<WorkflowLimits> {
+/** Any limit left out keeps its default. */
+function parseWorkflowLimits(path: string, value: unknown): WorkflowLimits {
 	if (!isRecord(value)) throw new Error(`${path} workflowLimits must be an object.`);
-	const limits: Partial<WorkflowLimits> = {};
+	const limits = { ...defaultWorkflowLimits };
 	for (const [field, limit] of Object.entries(value)) {
 		const name = `workflowLimits.${field}`;
 		if (field === "workersAtOnce" || field === "workers") limits[field] = positiveInteger(path, name, limit);
-		else if (field !== "costUsd" && field !== "sessionCostUsd") throw new Error(`Unknown field ${name} in ${path}`);
-		else if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0)
-			throw new Error(`${path} ${name} must be a positive amount in dollars.`);
-		else limits[field] = limit;
+		else if (field === "costUsd" || field === "sessionCostUsd") limits[field] = positiveDollars(path, name, limit);
+		else throw new Error(`Unknown field ${name} in ${path}`);
 	}
 	return limits;
+}
+
+function positiveDollars(path: string, field: string, value: unknown) {
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0)
+		throw new Error(`${path} ${field} must be a positive amount in dollars.`);
+	return value;
 }
 
 function positiveInteger(path: string, field: string, value: unknown) {

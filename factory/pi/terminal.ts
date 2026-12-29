@@ -41,7 +41,8 @@ export function displayStatus(ctx: ExtensionContext, state: SessionState) {
 	const lines = live
 		.slice(0, 4)
 		.map(
-			(run) => `  ${run.id} ${run.assignment.profile}  ${brief(run.assignment.objective.replace(/\s+/g, " "), 60)}`,
+			(run) =>
+				`  ${run.id} ${run.assignment.profile}  ${brief((run.step ?? run.assignment.objective).replace(/\s+/g, " "), 60)}`,
 		);
 	if (live.length > 4) lines.push(`  ${live.length - 4} more · /agents`);
 	ctx.ui.setWidget("factory", lines.length ? lines : undefined);

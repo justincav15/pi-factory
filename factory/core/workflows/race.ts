@@ -1,6 +1,6 @@
 // Several workers try the same task. The first patch the harness sees pass wins.
 import type { Outcome } from "../workflow.ts";
-import { judged, tail } from "./common.ts";
+import { inTurn, judged, lesson } from "./common.ts";
 import type { Workflow } from "./define.ts";
 
 /** Workers on one model tend to repeat each other's mistakes. A different first move spreads them out. */
@@ -20,69 +20,60 @@ export const race = {
 	workspace: "edit",
 	async run(flow, { task, check, attempts = 3, role }) {
 		flow.step("Checking the starting point");
-		if ((await flow.check(check)).passed)
+		const before = await flow.check(check);
+		if (before.passed)
 			return {
 				ok: false,
 				summary: `${check} already passes, so it cannot tell a right patch from a wrong one. Use a check that fails now, or run write_tests to make one.`,
 			};
 
 		const tried: Outcome[] = [];
-		const failures: Failure[] = [];
+		const failures: string[] = [];
+		const judge = inTurn();
 		for (const round of [0, 1]) {
 			flow.step(round ? "Trying again with the failures attached" : `Trying ${attempts} ways`);
-			const lessons = failures.length ? [`Earlier attempts failed. Do not repeat them.\n\n${report(failures)}`] : [];
+			const lessons = failures.length
+				? [`Earlier attempts failed. Do not repeat them.\n\n${failures.join("\n\n")}`]
+				: [];
 			const stop = new AbortController();
 			let winner: Outcome | undefined;
-			let deciding = Promise.resolve();
 			await flow.parallel(Array.from({ length: attempts }), async (_, i) => {
 				const opening = openings[(round * attempts + i) % openings.length];
-				const constraints = [...judged(check), opening, ...lessons];
+				const constraints = [...judged(check, before.output), opening, ...lessons];
 				const attempt = await flow.agent({ role, objective: task, constraints }, stop.signal);
 				tried.push(attempt);
 				// Judge one at a time, so an attempt that finishes second never costs another check.
-				deciding = deciding.then(async () => {
+				await judge(async () => {
 					if (winner) return;
 					const problem = await flow.problem(attempt, check);
-					if (problem) failures.push({ summary: tail(attempt.summary, 400), problem });
-					else {
+					if (problem) {
+						failures.push(lesson(attempt, problem));
+						await flow.discard(attempt.id, problem);
+					} else {
 						winner = attempt;
 						stop.abort();
 					}
 				});
-				await deciding;
 			});
 			if (!winner) continue;
 
 			const { id, summary, findings } = winner;
 			for (const other of tried)
-				if (other.id !== id) await flow.discard(other.id, "Another attempt passed the check.");
+				if (other.id !== id) await flow.discard(other.id, "Another attempt passed the check first.");
 			const conflict = await flow.merge(id);
 			if (conflict) return { ok: false, summary: `The winning patch did not apply. ${conflict}` };
-			flow.step("Recording the check");
 			await flow.verify(check);
+			const unneeded = tried.length - failures.length - 1;
 			return {
 				ok: true,
-				summary: `${summary}\n\nPassed ${check}. Other attempts: ${failures.length} failed, ${tried.length - failures.length - 1} not needed.`,
+				summary: `${summary}\n\nPassed ${check}. Other attempts: ${failures.length} failed, ${unneeded} not needed.`,
 				findings,
-				// The first line names the saved output, which has the rest.
-				decisions: failures.map(
-					({ summary, problem }) => `Failed attempt: ${summary} ${problem.split("\n", 1)[0]}`,
-				),
 			};
 		}
 		return {
 			ok: false,
 			summary: `No attempt passed ${check}. Reconsider the task, the check or the role before trying again.`,
-			findings: failures.map((failure) => report([failure])),
+			findings: failures,
 		};
 	},
 } satisfies Workflow<"task" | "check">;
-
-interface Failure {
-	summary: string;
-	problem: string;
-}
-
-function report(failures: Failure[]) {
-	return failures.map(({ summary, problem }) => `${summary}\n${problem}`).join("\n\n");
-}

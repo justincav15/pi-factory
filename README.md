@@ -105,6 +105,8 @@ One row in a 1,000-contact file has a bad address. Should the other 999 go throu
 
 **Let the lead ship.** In a trusted GitHub checkout, configure Git push access and sign in with `gh auth login` or provide `GH_TOKEN`. Open **Configure roles → Lead → Project delivery** and select **Open a pull request and merge when ready**. Save and reopen the session. [See the checks and recovery steps](factory/README.md#github-delivery).
 
+**Several workers on one problem.** The lead can start a [ready-made workflow](factory/README.md#ready-made-workflows). One gives a hard fix to several workers and keeps the first patch that passes a check. Another repeats a change across many files once the lead approves an example. By default each workflow stops starting workers at $5, and all of them at $20 per session.
+
 *Screenshots show the running UI with offline example data. Tasks, timings and costs are illustrative.*
 
 ## Develop

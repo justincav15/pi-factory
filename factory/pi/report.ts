@@ -100,7 +100,7 @@ export function formatReport(report: FactoryReport, page = 1): string {
 			.map(([name, total]) => `${name} · ${tokens(total.tokens)} tokens · ${money(total.cost)}`),
 		...Object.entries(report.workflows).map(
 			([name, total]) =>
-				`Workflow ${name} · ${total.completed} of ${total.runs} completed · ${total.workers} workers, ${total.unused} set aside · ${money(total.cost, total.priced)}`,
+				`Workflow ${name} · ${total.completed} of ${total.runs} completed · ${total.workers} workers, ${total.unused} unused · ${money(total.cost, total.priced)}`,
 		),
 		`Patches ${patches.accepted} accepted, ${patches.rejected} rejected, ${patches.unreviewed} unreviewed, ${patches.pending} pending`,
 		`Lead · ${models} · ${tokens(lead.tokens)} tokens · ${money(lead.cost, metrics.leadPriced)}`,

@@ -74,6 +74,7 @@ small{display:block}
 .failed,.interrupted,.cancelled{color:var(--red)}
 .ready,.completed,.done{color:var(--green)}
 .idle{color:#545660}
+.unused{color:var(--muted)}
 main{grid-area:main;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg);overflow:hidden}
 main>p{margin:24px}
 .page-title{height:74px;padding:0 24px;flex:none;gap:12px;border-bottom:1px solid var(--line)}

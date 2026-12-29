@@ -2,9 +2,14 @@
 import { artifactRef, currentInputs, LEAD, patchDisposition, type Run, runStatus } from "./contracts.ts";
 import type { SessionState } from "./state.ts";
 import { blockers } from "./work.ts";
+import { workflowFor } from "./workflows/runs.ts";
 
 function pathsFor(run: Run) {
-	return run.candidate?.paths ?? run.assignment.scope ?? ["."];
+	const { scope, workflow } = run.assignment;
+	// Pieces of work can each have a scope when the workflow as a whole has none.
+	const { items } = workflow?.args ?? {};
+	const pieces = items?.every((item) => item.scope) ? items.flatMap((item) => item.scope ?? []) : undefined;
+	return run.candidate?.paths ?? scope ?? workflow?.args.scope ?? pieces ?? ["."];
 }
 
 function intersects(left: string[], right: string[]) {
@@ -13,8 +18,11 @@ function intersects(left: string[], right: string[]) {
 	);
 }
 
+/** A workflow stands for its workers. It merges or discards their patches, so the lead only deals with the whole. */
 function unsettled(state: SessionState) {
-	return [...state.runs.values()].filter((r) => !r.result || (r.candidate && !r.rejection && !r.integrated));
+	return [...state.runs.values()].filter(
+		(r) => (!r.result || (r.candidate && !r.rejection && !r.integrated)) && !workflowFor(state, r),
+	);
 }
 
 function ancestors(state: SessionState, run: Run) {
@@ -36,11 +44,6 @@ export function overlaps(state: SessionState) {
 			paths.set(path, owners);
 		}
 	}
-	// A workflow merges or discards its own workers' patches, so their shared paths are no surprise to the lead.
-	const sameWorkflow = (id: string, other: string) => {
-		const { parent } = state.run(id);
-		return parent === state.run(other).parent && parent !== LEAD && !!state.run(parent).assignment.workflow;
-	};
 	const matches = new Map<string, Set<string>>();
 	function add(id: string, other: string) {
 		const peers = matches.get(id) ?? new Set<string>();
@@ -56,7 +59,6 @@ export function overlaps(state: SessionState) {
 					for (const other of peers) {
 						if (prefix === path && id >= other) continue;
 						if (id === other || parents.get(id)?.has(other) || parents.get(other)?.has(id)) continue;
-						if (sameWorkflow(id, other)) continue;
 						add(id, other);
 						add(other, id);
 					}

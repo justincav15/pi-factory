@@ -17,7 +17,7 @@ export function workflowTool(getFactory: () => Factory, actor: string) {
 			"Run several workers through a ready-made workflow. Returns its run ID at once, and the result arrives like any assignment's. inspect, message and cancel take that ID.",
 			...workflowNames.map((name) => {
 				const { help, required, optional } = workflows[name];
-				return `${name}: ${help} Needs ${required.join(", ")}. Takes ${optional.join(", ")}.`;
+				return `${name}: ${help} Needs ${required.join(" and ")}. Optional ${optional.join(", ")}.`;
 			}),
 		].join("\n"),
 		parameters: Type.Object({

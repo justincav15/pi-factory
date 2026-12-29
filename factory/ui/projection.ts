@@ -9,6 +9,7 @@ import type { Factory } from "../core/factory.ts";
 import { overlaps } from "../core/impact.ts";
 import { reportTotals } from "../core/report.ts";
 import { brief, summarizeRun, workView } from "../core/views.ts";
+import { workflowFor } from "../core/workflows/runs.ts";
 import { measureLead } from "../pi/report.ts";
 
 export interface Line {
@@ -134,6 +135,10 @@ export function snapshot(
 		const data = stats.get(run.id)!;
 		return {
 			...summary,
+			// Stopping an attempt that another one beat is no failure.
+			status: run.unused && summary.status === "cancelled" ? "unused" : summary.status,
+			/** The workflow this run works for. */
+			within: workflowFor(state, run)?.id,
 			overlaps: conflicts.get(run.id) ?? [],
 			worktree: worktreeInfo(factory, run),
 			review: data.review,

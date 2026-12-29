@@ -54,7 +54,7 @@ export function performance(s: Snapshot) {
 			"Workflows",
 			Object.entries(s.workflows).map(([name, w]) => [
 				title(name),
-				`${w.completed} / ${w.runs} completed · ${w.workers} workers, ${w.unused} set aside · ${money(w.cost, w.priced)}`,
+				`${w.completed} / ${w.runs} completed · ${w.workers} workers, ${w.unused} unused · ${money(w.cost, w.priced)}`,
 			]),
 		)
 	}</div>

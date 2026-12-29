@@ -24,7 +24,7 @@ const sources = [
 ];
 
 export const diagnose = {
-	help: "A bug has no known cause. Workers propose causes from different evidence, then others test each one in an isolated copy. Returns the causes that survive, without a patch.",
+	help: "A bug has no known cause. Workers propose causes from different evidence, then others test each one in an isolated copy. Returns the causes that survive, without a patch. A check that fails now helps reproduce it.",
 	required: ["task"],
 	optional: ["check", "role", "inputs"],
 	roles: ["worker"],
@@ -49,12 +49,12 @@ export const diagnose = {
 		);
 		let list = ideas.flatMap(({ data }) => data?.causes ?? []);
 		if (!list.length)
-			return { ok: false, summary: "Nobody proposed a cause.", findings: ideas.map((i) => i.summary) };
-		if (list.length > 3) {
+			return { ok: false, summary: "Nobody proposed a cause.", findings: ideas.map((idea) => idea.summary) };
+		if (list.length > 1) {
 			const merged = await flow.agent({
 				role,
-				objective: `Merge the duplicates in this list of possible causes. Keep every distinct one, likeliest first.\n${JSON.stringify(list)}`,
-				constraints: symptom,
+				objective: "Merge the duplicates in a list of possible causes. Keep every distinct one, likeliest first.",
+				constraints: [...symptom, `The list: ${JSON.stringify(list)}`],
 				output: causes,
 			});
 			if (merged.data?.causes.length) list = merged.data.causes;
@@ -72,18 +72,16 @@ export const diagnose = {
 					...symptom,
 					`Evidence so far: ${evidence}`,
 					`Suggested experiment: ${experiment}`,
-					"Confirm it only if removing the cause removes the symptom. Your copy is thrown away.",
+					"Confirm it only if removing the cause removes the symptom. Edit files through the shell. Your copy is thrown away.",
 				],
 				output: trial,
 			});
-			await flow.discard(test.id, "Experiment.");
-			const text = `${cause}. ${test.data?.evidence ?? evidence}`;
+			const text = `${cause}. ${test.data?.evidence ?? evidence}${test.patch ? ` The experiment is in ${test.patch}.` : ""}`;
 			if (test.data?.verdict === "confirmed") confirmed.push(text);
 			else if (test.data?.verdict === "ruled_out") ruledOut.push(`Ruled out: ${text}`);
 			else open.push(`Still possible: ${text}`);
 		});
 		for (const { cause } of list.slice(maxTested)) open.push(`Not tested: ${cause}`);
-		for (const { id } of ideas) await flow.discard(id, "Investigation copy.");
 		const survivors = confirmed.length + open.length;
 		return {
 			ok: survivors > 0,

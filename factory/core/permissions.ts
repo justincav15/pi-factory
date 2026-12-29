@@ -83,37 +83,41 @@ export function mayCall(parent: AgentProfile | undefined, name: string, profile:
 	);
 }
 
-/**
- * Workflow code acts for the lead that started it: same team, same callable roles.
- * It has no model and no tools of its own, and without the workflow capability it cannot start another workflow.
- */
-function workflowProfile(profiles: Profiles, starter?: AgentProfile): AgentProfile {
+/** A workflow delegates for the role that starts it, so that role needs both capabilities. */
+export function mayStartWorkflows({ capabilities }: AgentProfile) {
+	return capabilities.includes("workflow") && capabilities.includes("delegate");
+}
+
+/** Workflow code acts for the lead that started it: same team, same callable roles. It has no model and no tools. */
+function workflowProfile(profiles: Profiles, parent?: AgentProfile): AgentProfile {
 	return {
 		model: "factory/workflow",
 		thinking: "off",
 		instructions: "",
 		tools: [],
 		capabilities: ["delegate", "edit", "verify"],
-		...(starter?.team && { team: starter.team }),
-		alsoCalls: Object.keys(profiles).filter((name) => mayCall(starter, name, profiles[name])),
+		...(parent?.team && { team: parent.team }),
+		alsoCalls: Object.keys(profiles).filter((name) => mayCall(parent, name, profiles[name])),
 	};
 }
 
 /** Read-only assignments lose all write and shell capabilities, even for a lead profile. Writable ones lose research. */
-export function resolveProfile(profiles: Profiles, assignment: Assignment, starter?: AgentProfile) {
+export function resolveProfile(profiles: Profiles, assignment: Assignment, parent?: AgentProfile) {
 	if (assignment.profile === LEAD) throw new Error("The lead profile is reserved for the root.");
 	if ("model" in assignment || "thinking" in assignment)
 		throw new Error("Choose a configured child profile. Assignment model and thinking overrides are unavailable.");
 	if (!assignment.workflow && !Object.hasOwn(profiles, assignment.profile))
 		throw new Error(`Unknown profile ${assignment.profile}.`);
 	const profile = assignment.workflow
-		? workflowProfile(profiles, starter)
+		? workflowProfile(profiles, parent)
 		: structuredClone(profiles[assignment.profile]);
 	const workspace = assignment.workspace ?? (profile.capabilities.includes("edit") ? "edit" : "read");
 	if (workspace === "edit" && !profile.capabilities.includes("edit")) throw new Error("Profile cannot edit.");
 	// External research is for read-only assignments, so it never mixes with a writable worktree.
-	const dropped =
+	const dropped: Capability[] =
 		workspace === "read" ? ["edit", "verify"] : workspace === "snapshot" ? ["edit", "research"] : ["research"];
+	// A workflow lacks this capability, so nothing under it can start another one, however deep it delegates.
+	if (parent && !parent.capabilities.includes("workflow")) dropped.push("workflow");
 	profile.capabilities = profile.capabilities.filter((capability) => !dropped.includes(capability));
 	return { profile, workspace };
 }

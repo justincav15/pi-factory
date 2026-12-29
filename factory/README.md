@@ -339,9 +339,9 @@ One worker handles an ordinary task. A workflow runs several workers through fix
 | `fan_out` | There are many different pieces | One worker per item. Patches are merged and checked together, or findings become one report |
 | `migrate` | The same change is needed in many places | Workers find every place and change one tricky case. After the lead approves that example, the rest follow in small checked batches |
 | `race` | One hard task has a check that fails now | Several workers try it. The first patch to pass wins and the rest stop. If none pass, a second round sees the failures |
-| `repair` | A command keeps failing | Workers fix and rerun it until it passes or two rounds make no progress. A round that leaves more failing lines is never merged |
+| `repair` | A command keeps failing | Workers fix and rerun it until it passes or two rounds make no progress. A round is merged only if it leaves fewer failing lines |
 | `write_tests` | There is no reliable check yet | One worker writes tests and others try to get wrong code past them. Returns only the tests and the command that runs them |
-| `review` | A patch or plan is risky | Workers try to break it, check project rules and look for weakened tests. Others try to disprove each concern |
+| `review` | A patch or plan is risky | Workers try to break it, check project rules and look for weakened tests. Others try to disprove each concern. A proven failure comes with its command, output and any test it needs |
 | `sweep` | Every case of something must be found | Workers search in rounds until two find nothing new, and others try to disprove each case |
 | `diagnose` | A bug has no known cause | Workers propose causes from different evidence, and others test each one in an isolated copy |
 
@@ -358,11 +358,11 @@ For example, this call races three workers on the pagination fix.
 ```
 
 - **The check decides.** `race`, `repair` and `migrate` need a command that passes only when the work is right. It runs for each attempt, one at a time, so keep it focused. `race` refuses a check that already passes. Use `write_tests` when none exists.
-- **Tests stay fixed.** `race` and `repair` discard a patch that changes tests or test settings unless `scope` names those files. A broad scope such as `src` does not count.
-- **The result is an ordinary patch.** Review it and accept it like any worker's. If a combined check still fails, the workflow says so and the job cannot finish until it passes.
+- **Tests stay fixed.** `race` and `repair` discard a patch that changes tests or check settings, such as `tsconfig.json` or ESLint rules, unless `scope` names those files. A broad scope such as `src` does not count. Scripts in `package.json` are not covered, so set a `scope` that leaves them out.
+- **The result is an ordinary patch.** Review it and accept it like any worker's. If a combined check still fails, the workflow says so. The job still needs its own passing check before it can finish.
 - **Questions come to whoever started it.** They arrive one at a time. A `migrate` example waits for Approve, Stop or what to change. A message to a running workflow reaches its current and later workers.
 - **Roles still choose the models.** Set `role` to use another configured role. `review` prefers the hybrid preset's `fastReviewer` when it exists.
-- **Attempts are cleaned up.** After a success, the copies of attempts it set aside are removed and their patches stay readable. After a failure, every copy stays for inspection.
+- **Copies are cleaned up.** After a success, unused, review and experiment copies are removed. Finished work in them stays readable as saved patches. After a failure, every copy stays for inspection.
 
 The board shows a workflow with its current step above its workers. **Activity** and `/report session` list how often each one ran, how many completed and what they cost. A workflow interrupted by a restart has to be started again. Agents cannot write their own workflows yet.
 
