@@ -19,6 +19,7 @@ import {
 	type QuestionRequest,
 	type Run,
 } from "./contracts.ts";
+import type { DeliveryService } from "./delivery.ts";
 import { captureCandidate } from "./jobs.ts";
 import { JobOperations } from "./operations.ts";
 import { allowedJobActions, type JobAction } from "./permissions.ts";
@@ -45,6 +46,7 @@ export interface CommandResult {
 
 /** The host supplies these effects: Pi today, another runtime later. Tests replace them without a model. */
 export interface FactoryHost {
+	delivery?: DeliveryService;
 	live?: boolean;
 	onCleanup?: () => void;
 	onJournalError?: (error: unknown) => void;

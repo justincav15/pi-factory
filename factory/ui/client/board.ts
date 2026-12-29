@@ -129,6 +129,8 @@ function progress(done: number, total: number) {
 
 function warnings(row: Stream) {
 	const notes = [
+		row.jobs.some((j) => j.commit && j.delivery?.stage === "blocked") &&
+			h`<span class="priority">${icon("branch", 13)}Delivery blocked</span>`,
 		row.urgent && h`<span class="priority">${icon("urgent", 14)}Urgent</span>`,
 		row.stale && h`<span>${icon("history", 13)}Inputs changed</span>`,
 		row.blocked > 0 && h`<span>${icon("blocked", 13)}${row.blocked} blocked</span>`,
@@ -155,7 +157,7 @@ function streamRow(index: BoardIndex, row: Stream, open: boolean) {
 	${progress(counts[4], items.length)}</span>
 	${!open && lanes.map((_, i) => laneCount(counts[i], i))}
 	</button>
-	${open && jobs.length > 0 && h`<div class="branches">${jobs.map((j) => h`<button data-cmd="inspect" data-key="${j.id}" title="${j.branch} · ${j.worktree?.reason ?? j.objective}">${icon("branch", 14)}<span>${j.branch}</span></button>`)}</div>`}
+	${open && jobs.length > 0 && h`<div class="branches">${jobs.map((j) => h`<button data-cmd="inspect" data-key="${j.id}" title="${j.branch} · ${j.worktree?.reason ?? j.objective}">${icon("branch", 14)}<span>${j.commit && j.delivery ? `${j.delivery.number ? `#${j.delivery.number}` : j.branch} · ${title(j.delivery.stage)}` : j.branch}</span></button>`)}</div>`}
 	</div>
 	${
 		open &&

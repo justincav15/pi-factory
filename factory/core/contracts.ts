@@ -1,7 +1,7 @@
 // The tool schemas are both the model's contract and the source of the TypeScript types.
 import { randomUUID } from "node:crypto";
 import { type Static, Type } from "typebox";
-import type { AgentProfile } from "./config.ts";
+import type { AgentProfile, DeliveryTarget } from "./config.ts";
 
 export const FACTORY_ENTRY = "factory.v1";
 export const WORK_ENTRY = "factory.work.v1";
@@ -166,6 +166,17 @@ export interface Check {
 	evidence: ArtifactRef;
 }
 
+export interface Delivery extends DeliveryTarget {
+	stage: "pending" | "pushed" | "checking" | "open" | "blocked" | "merged";
+	title: string;
+	summary?: string;
+	pushed?: string;
+	number?: number;
+	mergeCommit?: string;
+	note?: string;
+	updated: number;
+}
+
 export type Job = Readonly<{
 	id: string;
 	objective: string;
@@ -176,6 +187,9 @@ export type Job = Readonly<{
 	repositoryRoot?: string;
 	check?: Check;
 	commit?: string;
+	/** Previously verified tips on this task branch, in order. */
+	verifiedParents?: string[];
+	delivery?: Delivery;
 }>;
 
 /** A point-in-time record. Read the current version by ID after any await. */

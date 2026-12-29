@@ -1,12 +1,13 @@
 // Bind one selected Pi branch to durable entries, live children, host effects and the terminal.
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { type FactoryConfig, workspaceToolNames } from "../core/config.ts";
+import { type FactoryConfig, loadConfig, workspaceToolNames } from "../core/config.ts";
 import { FACTORY_ENTRY, WORK_ENTRY } from "../core/contracts.ts";
 import { Factory } from "../core/factory.ts";
 import { SessionState } from "../core/state.ts";
 import { continuation } from "../core/views.ts";
 import type { FactoryObserver } from "../index.ts";
+import { github } from "../workspace/github.ts";
 import { childRunner } from "./child-session.ts";
 import { runCommand } from "./command.ts";
 import { journal } from "./journal.ts";
@@ -51,7 +52,8 @@ export function startSession(
 			pi.events.emit("factory:operation", { id, job, status, ended: ended !== undefined });
 		}
 		if (change.kind === "job") {
-			if (change.value.commit) finishedJobs.add(change.value.id);
+			if (change.value.commit && !["pending", "pushed", "checking"].includes(change.value.delivery?.stage ?? ""))
+				finishedJobs.add(change.value.id);
 			else finishedJobs.delete(change.value.id);
 		}
 		queueStatus();
@@ -61,6 +63,7 @@ export function startSession(
 	);
 	const factory = new Factory(state, config, ctx.cwd, {
 		live,
+		delivery: live && ctx.isProjectTrusted() ? { current: () => loadConfig(agentDir), connect: github } : undefined,
 		onCleanup: observe?.cleanup,
 		onJournalError: (error) =>
 			ctx.ui.notify(

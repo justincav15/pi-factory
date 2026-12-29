@@ -61,7 +61,16 @@ function stream(key: string, items: BoardItem[], jobsById: Map<string, Job>) {
 	const name = items[0].work?.workstream ?? jobs[0]?.objective ?? "General";
 	const counts = lanes.map(() => 0);
 	const teams = new Set<string>();
-	const words = [name, ...jobs.flatMap((j) => [j.branch, j.objective, j.id])];
+	const words = [
+		name,
+		...jobs.flatMap((j) => [
+			j.branch,
+			j.objective,
+			j.id,
+			j.delivery?.stage ?? "",
+			j.delivery?.number ? `#${j.delivery.number}` : "",
+		]),
+	];
 	for (const { id, lane, work, runs, decision } of items) {
 		counts[lane]++;
 		words.push(id, work?.objective ?? "", work?.schedulingNote ?? "", decision?.question ?? "");

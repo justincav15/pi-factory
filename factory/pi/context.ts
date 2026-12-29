@@ -12,10 +12,7 @@ import { prompt } from "./prompts.ts";
 function delegationGuidance(profiles: Profiles, sources: string[] = [], parent?: AgentProfile) {
 	const available = Object.entries(profiles)
 		.filter(([name, profile]) => mayCall(parent, name, profile))
-		.map(
-			([name, profile]) =>
-				`${name} (${profile.model}, ${profile.thinking}${profile.purpose ? `, ${profile.purpose}` : ""})`,
-		)
+		.map(([name, profile]) => (profile.purpose ? `${name} (${profile.purpose})` : name))
 		.join(", ");
 	const delegation = prompt("shared", "delegation", { profiles: available });
 	return sources.length

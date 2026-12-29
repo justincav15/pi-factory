@@ -4,6 +4,7 @@ import * as git from "../workspace/git.ts";
 import { applyIntegration, capturePatch, checkChanges, prepareIntegration } from "../workspace/patches.ts";
 import { checkScope } from "../workspace/scope.ts";
 import { type Candidate, currentInputs, type Job, LEAD, newId, type Run } from "./contracts.ts";
+import { deliver, type FinishOptions, prepareDelivery } from "./delivery.ts";
 import type { Factory } from "./factory.ts";
 import type { ArtifactDraft } from "./state.ts";
 import { assertReadyToFinish, obsoleteEdit, workVersion } from "./work.ts";
@@ -92,10 +93,13 @@ export async function reopen(factory: Factory, id: string): Promise<Job> {
 		if (!factory.detachedLead) factory.state.selectJob(id);
 		return job;
 	}
+	if (job.delivery?.stage === "merged") throw new Error("Already merged. Start a new job for follow-up work.");
 	// A pruned worktree is restored from its branch here.
 	await factory.workspaceFor(LEAD, "read", id);
 	if ((await git.head(job.cwd)) !== job.commit) throw new Error("Finished branch moved. Inspect before continuing.");
-	const reopened = { ...job, commit: undefined, check: undefined };
+	const parents = job.verifiedParents ?? [];
+	const verifiedParents = job.commit === (parents.at(-1) ?? job.base) ? parents : [...parents, job.commit];
+	const reopened = { ...job, commit: undefined, check: undefined, verifiedParents };
 	factory.state.saveJob(reopened);
 	if (!factory.detachedLead) factory.state.selectJob(id);
 	return reopened;
@@ -357,7 +361,12 @@ function revokeCheck(factory: Factory, actor: string, job?: string) {
 	};
 }
 
-export async function finish(factory: Factory, title?: string, jobId?: string): Promise<Job> {
+export async function finish(
+	factory: Factory,
+	title?: string,
+	jobId?: string,
+	options: FinishOptions = {},
+): Promise<Job> {
 	factory.requireJobAction(LEAD, "finish");
 	const { state } = factory;
 	const job = state.job(jobId);
@@ -371,13 +380,16 @@ export async function finish(factory: Factory, title?: string, jobId?: string): 
 	if (!factory.currentCheck(job.id)) throw new Error("Requirements changed. Verify the job again.");
 	assertReadyToFinish(state, job.id);
 	const check = job.check;
-	return factory.operations.commit(job.id, async () => {
+	const intent = prepareDelivery(factory, job, title, options);
+	options.signal?.throwIfAborted();
+	const committed = await factory.operations.commit(job.id, async () => {
 		const commit = await git.commitVerifiedTree(job.cwd, job.branch, check.tree, title || job.objective);
-		const finished = { ...job, commit };
+		const finished = { ...job, commit, delivery: commit !== job.base ? intent : undefined };
 		state.saveJob(finished);
 		factory.work.finished(job.id, check.evidence);
 		return finished;
 	});
+	return committed.delivery ? deliver(factory, job.id, options.signal) : committed;
 }
 
 // A pending write belongs to the direct parent's worktree. An interrupted domain's private

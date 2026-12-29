@@ -24,8 +24,16 @@ export interface AgentProfile {
 
 export type Profiles = Record<string, AgentProfile>;
 
+export interface DeliveryTarget {
+	repository: string;
+	base: string;
+	mode: "pr" | "merge";
+}
+
 export interface FactoryConfig {
 	profiles: Profiles;
+	/** Standing operator grants, pinned to a checkout, GitHub repository and target branch. */
+	delivery?: Record<string, DeliveryTarget>;
 	maxConcurrentChildren?: number;
 	/** User-approved HTTPS search endpoints for trusted read-only scouts. */
 	researchSources?: Record<string, string>;
@@ -89,6 +97,7 @@ export function parseConfig(input: unknown, path = "factory.json"): FactoryConfi
 				"maxConcurrentChildren",
 				"researchSources",
 				"requiredChecks",
+				"delivery",
 				"verifyTimeoutMinutes",
 			].includes(field)
 		)
@@ -98,6 +107,30 @@ export function parseConfig(input: unknown, path = "factory.json"): FactoryConfi
 		config.maxConcurrentChildren = positiveInteger(path, "maxConcurrentChildren", input.maxConcurrentChildren);
 	if (input.verifyTimeoutMinutes !== undefined)
 		config.verifyTimeoutMinutes = positiveInteger(path, "verifyTimeoutMinutes", input.verifyTimeoutMinutes);
+	if (input.delivery !== undefined) {
+		if (!isRecord(input.delivery)) throw new Error(`${path} delivery must be an object.`);
+		config.delivery = {};
+		for (const [root, target] of Object.entries(input.delivery)) {
+			if (!isAbsolute(root) || !isRecord(target)) throw new Error(`${path} delivery needs absolute checkout roots.`);
+			const { repository, base, mode } = target;
+			const key = existsSync(root) ? realpathSync(root) : resolve(root);
+			if (
+				Object.hasOwn(config.delivery, key) ||
+				Object.keys(target).some((k) => !["repository", "base", "mode"].includes(k)) ||
+				typeof repository !== "string" ||
+				!validRepository(repository) ||
+				typeof base !== "string" ||
+				!/^[\w][\w./-]*$/.test(base) ||
+				base.includes("..") ||
+				base.includes("/.") ||
+				base.includes("//") ||
+				/[./]$|\.lock(\/|$)/.test(base) ||
+				(mode !== "pr" && mode !== "merge")
+			)
+				throw new Error(`${path} delivery for ${root} needs one owner/repo, base branch and mode pr or merge.`);
+			config.delivery[key] = { repository, base, mode };
+		}
+	}
 	if (input.researchSources !== undefined) {
 		const sources = input.researchSources;
 		if (!isRecord(sources)) throw new Error(`${path} researchSources must be an object.`);
@@ -152,6 +185,10 @@ export function parseConfig(input: unknown, path = "factory.json"): FactoryConfi
 		config.shared = [...shared];
 	}
 	return config;
+}
+
+export function validRepository(name: string) {
+	return /^[a-zA-Z0-9][a-zA-Z0-9-]*\/[\w.-]+$/.test(name) && !/\/\.{1,2}$/.test(name);
 }
 
 function positiveInteger(path: string, field: string, value: unknown) {

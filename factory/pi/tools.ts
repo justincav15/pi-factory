@@ -3,6 +3,7 @@ import { defineTool, type ExtensionContext, type ToolDefinition } from "@earendi
 import { Type } from "typebox";
 import type { AgentProfile } from "../core/config.ts";
 import { assignmentSchema, type DecisionRequest, decisionSchema, LEAD, questionSchema } from "../core/contracts.ts";
+import { targetFor } from "../core/delivery.ts";
 import type { Factory } from "../core/factory.ts";
 import { allowedJobActions } from "../core/permissions.ts";
 import { inspect, loadView, resultView } from "../core/views.ts";
@@ -85,6 +86,7 @@ function inspectTool(getFactory: GetFactory, actor: string) {
 					load: loadView(factory.state, actor, factory.slots.limit),
 					verifyTimeoutMinutes: factory.config.verifyTimeoutMinutes,
 					requiredCheck: actor === LEAD ? await factory.requiredCheck() : undefined,
+					delivery: actor === LEAD ? (targetFor(factory, await factory.repositoryRoot()) ?? "local") : undefined,
 					inventory: view,
 				},
 				params.offset,

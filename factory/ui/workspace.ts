@@ -23,6 +23,7 @@ import { registerFactory } from "../index.ts";
 import { saveInstructions } from "../pi/instructions.ts";
 import { measureLead } from "../pi/report.ts";
 import { answerDecision } from "../pi/terminal.ts";
+import { projectOrigin } from "../workspace/remote.ts";
 import { contextView, memoryRequest, type Observation, observation } from "./context.ts";
 import { artifact, type Line, preview, snapshot, trace, transcript } from "./projection.ts";
 import { saveSettings, settings } from "./settings.ts";
@@ -176,6 +177,12 @@ export async function openWorkspace(options: Options, file?: string) {
 				notify();
 			});
 	}
+	async function project() {
+		if (!trustedProject) return;
+		const root = await factory.repositoryRoot();
+		const origin = await projectOrigin(root);
+		if (origin) return { root, ...origin };
+	}
 	const busy = () => !!submitting.size || !session.isIdle;
 	return {
 		id,
@@ -193,7 +200,7 @@ export async function openWorkspace(options: Options, file?: string) {
 		},
 		artifact: (key: string) => artifact(factory, key),
 		trace: (key: string) => (key === LEAD ? transcript(manager.getBranch()) : trace(factory, key)),
-		settings: () => settings(agentDir, session.modelRuntime),
+		settings: async () => settings(agentDir, session.modelRuntime, await project()),
 		context: (key: string, previous: boolean) =>
 			contextView(factory, session, pi, agentDir, trustedProject, initial, observed, key, previous),
 		strata: (request: object) => memoryRequest(pi, request),
@@ -201,7 +208,8 @@ export async function openWorkspace(options: Options, file?: string) {
 			if (!trustedProject) throw new Error("Personal instructions require a trusted project.");
 			return saveInstructions(agentDir, revision, text);
 		},
-		save: (body: Parameters<typeof saveSettings>[1]) => saveSettings(agentDir, body, session.modelRuntime),
+		save: async (body: Parameters<typeof saveSettings>[1]) =>
+			saveSettings(agentDir, body, session.modelRuntime, await project()),
 		async command(action: string, key: string, text: string) {
 			if (["prompt", "steer", "followUp", "message", "answer"].includes(action) && !text.trim())
 				throw new Error("Enter a message.");

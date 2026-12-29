@@ -7,6 +7,7 @@ import {
 	type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { LEAD, runRecords } from "../core/contracts.ts";
+import { deliveryText } from "../core/delivery.ts";
 import { Measurements } from "../core/measurements.ts";
 import { buildReport, type FactoryReport, type LeadMeasure } from "../core/report.ts";
 import type { SessionState } from "../core/state.ts";
@@ -84,6 +85,7 @@ export function formatReport(report: FactoryReport, page = 1): string {
 	if (verification)
 		lines.push(`Verification ${verification.status}${verification.evidence ? ` · ${verification.evidence}` : ""}`);
 	if (job) lines.push(`${job.branch} · ${job.commit?.slice(0, 12) ?? "open"}`);
+	if (job?.delivery) lines.push(deliveryText(job.delivery));
 	if (!agents.length) return [...lines, `Lead · ${models}`].join("\n");
 
 	const share = delegatedTokenShare === null ? "n/a" : `${(100 * delegatedTokenShare).toFixed(1)}%`;

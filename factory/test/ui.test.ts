@@ -174,6 +174,49 @@ test("local API protects session state, streams updates and resumes only the cho
 });
 
 test(
+	"project delivery is operator-only, scoped to the displayed GitHub origin and independent of roles",
+	timeout,
+	async (t) => {
+		const { get, post, path, cwd } = await connect(t);
+		await git(cwd, ["remote", "add", "origin", "git@github.com:team/project.git"]);
+		await git(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+		const settings: Settings = await (await get("settings")).json();
+		const grant = { repository: "team/project", base: "main", mode: "merge" };
+		assert.deepEqual(settings.delivery, { ...grant, mode: "local" });
+		assert.match(new RoleEditor(settings).view().value, /Project delivery/);
+		const { revision, overrides, limit } = settings;
+		const fields = { revision, overrides, limit };
+		for (const patch of [{ repository: "other/fork" }, { base: "release" }, { mode: "force" }])
+			assert.equal((await post("save", { ...fields, delivery: { ...grant, ...patch } })).status, 400);
+		const saved = await post("save", { ...fields, delivery: grant });
+		assert.equal(saved.status, 200);
+		assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).delivery, { [cwd]: grant });
+		const updated: Settings = await saved.json();
+		assert.deepEqual(updated.delivery, grant);
+		const reset = await post("save", {
+			...fields,
+			revision: updated.revision,
+			delivery: { ...grant, mode: "local" },
+		});
+		assert.equal(reset.status, 200);
+		assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).delivery, {});
+	},
+);
+
+test("untrusted projects cannot grant delivery", timeout, async (t) => {
+	const { get, post, cwd } = await connect(t, "live", true, false);
+	await git(cwd, ["remote", "add", "origin", "git@github.com:team/project.git"]);
+	await git(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+	const settings: Settings = await (await get("settings")).json();
+	assert.equal(settings.delivery, undefined);
+	assert.equal(
+		(await post("save", { ...settings, delivery: { repository: "team/project", base: "main", mode: "merge" } }))
+			.status,
+		400,
+	);
+});
+
+test(
 	"role drafts keep permissions, preserve unrelated configuration and apply only on session open",
 	timeout,
 	async (t) => {

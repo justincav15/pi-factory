@@ -89,6 +89,7 @@ export class RoleEditor {
 		}
 		if (!updated.alsoCalls) delete spec.alsoCalls;
 		this.data.limit = text("limit") ? Number(text("limit")) : null;
+		if (this.data.delivery && values.has("delivery")) this.data.delivery.mode = text("delivery");
 		this.change();
 	}
 	remove() {
@@ -102,6 +103,7 @@ export class RoleEditor {
 	}
 	view() {
 		const data = this.data;
+		const delivery = this.name === "lead" && data.delivery;
 		const p = this.profile(this.name);
 		const names = this.names();
 		const teams = [...new Set(names.map((n) => this.profile(n).team ?? "Engineering"))];
@@ -112,6 +114,16 @@ export class RoleEditor {
 		<div class="role-layout"><div class="role-list" data-scroll="roles">${names.map((n) => h`<button data-cmd="role" data-key="${n}" class="person ${n === this.name ? "selected" : ""}">${bot(n)}<span>${title(n)}<small>${this.profile(n).model.split("/").at(-1)}</small></span></button>`)}</div>
 		<form data-form="roles" id="profile" data-scroll="profile-${this.name}">
 		<div class="row">${bot(this.name)}<h2>${title(this.name)}</h2><span class="mono">${this.name}</span><div class="spacer"></div>${!data.defaults[this.name] && action("remove-role", "Remove", undefined, "", "quiet danger")}</div>
+		${
+			delivery &&
+			h`<label>Project delivery<select name="delivery">
+		${[
+			["local", "Keep verified commits local"],
+			["pr", "Push and open a pull request"],
+			["merge", "Open a pull request and merge when ready"],
+		].map(([mode, label]) => h`<option value="${mode}" ${delivery.mode === mode && "selected"}>${label}</option>`)}
+		</select></label><p class="fine">${delivery.repository} → ${delivery.base} · Applies to this checkout. Merge requires passing checks and reviews.</p>`
+		}
 		<div class="field-pair"><label>Model<input required name="model" list="models" value="${p.model}" autocomplete="off"></label>
 		<datalist id="models">${data.models.filter((m) => m.ready || m.key.startsWith("deepseek/") || m.key === p.model).map((m) => h`<option value="${m.key}">${m.ready ? "Configured" : "Requires authentication"}</option>`)}</datalist>
 		<label>Thinking<select name="thinking">${data.levels.map((level) => h`<option ${p.thinking === level && "selected"}>${level}</option>`)}</select></label></div>

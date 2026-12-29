@@ -10,6 +10,8 @@ import type { Run } from "../core/contracts.ts";
 interface GitOptions {
 	input?: string | Buffer;
 	index?: string;
+	network?: boolean;
+	signal?: AbortSignal;
 }
 
 export async function git(cwd: string, args: string[], options: GitOptions = {}): Promise<string> {
@@ -22,11 +24,18 @@ export function gitBytes(cwd: string, args: string[], options: GitOptions = {}):
 	const env = { ...process.env };
 	for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete env[key];
 	if (options.index) env.GIT_INDEX_FILE = options.index;
+	if (options.network) env.GIT_TERMINAL_PROMPT = "0";
 	return new Promise((resolve, reject) => {
 		const child = execFile(
 			"git",
 			["-C", cwd, ...args],
-			{ env, encoding: "buffer", maxBuffer: 256 * 1024 * 1024 },
+			{
+				env,
+				encoding: "buffer",
+				maxBuffer: 256 * 1024 * 1024,
+				signal: options.signal,
+				timeout: options.network ? 120_000 : undefined,
+			},
 			(error, stdout) => {
 				if (error) reject(error);
 				else resolve(stdout);

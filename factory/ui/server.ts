@@ -135,7 +135,7 @@ export async function serve({
 					case "/api/sessions":
 						return json((await sessions(cwd)).map(({ id, name, modified }) => ({ id, name, modified })));
 					case "/api/settings":
-						return json(app.settings());
+						return json(await app.settings());
 					case "/api/artifact":
 						return json({ text: app.artifact(key) });
 					case "/api/trace":
@@ -169,8 +169,8 @@ export async function serve({
 				}
 				if (action === "open") return json(await switchTo(id));
 				if (action === "save") {
-					app.save(body);
-					return json(app.settings());
+					await app.save(body);
+					return json(await app.settings());
 				}
 				return json(await app.command(action, id, text));
 			}

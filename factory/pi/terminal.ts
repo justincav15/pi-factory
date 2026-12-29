@@ -1,8 +1,10 @@
 // Interactive commands and status rendering. Print and JSON mode use Pi's native output.
+
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { planPrune, prune, type Worktree } from "../core/cleanup.ts";
 import { LEAD, openQuestion, runStatus } from "../core/contracts.ts";
+import { deliveryText } from "../core/delivery.ts";
 import type { Factory } from "../core/factory.ts";
 import type { SessionState } from "../core/state.ts";
 import { artifactList, brief, inspect, loadView, pendingDecisions, workView } from "../core/views.ts";
@@ -132,7 +134,7 @@ export function registerCommands(pi: ExtensionAPI, agentDir: string, getFactory:
 		await answerDecision(factory, pi, id, text);
 		return `Answered ${id}`;
 	});
-	command("jobs", "List local task branches and verification", (factory) => listJobs(factory.state));
+	command("jobs", "List task branches, verification and pull requests", (factory) => listJobs(factory.state));
 	command("agents", "Show the delegation tree and individual model costs", (factory) => listAgents(factory.state));
 	command("artifacts", "List latest artifacts and stale dependencies", (factory) => artifactList(factory.state));
 	command("inspect", "Inspect a job, assignment or exact artifact version", (factory, id) =>
@@ -185,6 +187,7 @@ function listJobs(state: SessionState) {
 		let status = "open";
 		if (job.check) status = `last check ${job.check.passed ? "passed" : "failed"} at ${job.check.tree.slice(0, 10)}`;
 		lines.push(`${marker} ${job.id}  ${job.branch}  ${job.commit ?? status}\n  ${job.cwd}`);
+		if (job.delivery) lines.push(`  ${deliveryText(job.delivery)}`);
 	}
 	return lines.join("\n") || "No jobs.";
 }

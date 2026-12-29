@@ -23,8 +23,14 @@ export const jobRules = {
 	finish: {
 		leadOnly: true,
 		requires: ["edit"],
-		fields: ["title"],
-		help: "Finish commits verified work locally with optional title.",
+		fields: ["title", "summary", "delivery"],
+		help: "Finish commits verified work. Supply a public-safe title and PR summary. Live project settings govern delivery. Restrict to local or pr when requested.",
+	},
+	deliver: {
+		leadOnly: true,
+		requires: ["edit"],
+		fields: [],
+		help: "Deliver retries the recorded push, PR and eligible merge for a verified jobId. Inspect blockers first.",
 	},
 	init: { leadOnly: true, requires: ["edit"], fields: [], help: "Init empty Git base with user confirmation." },
 	publish: {

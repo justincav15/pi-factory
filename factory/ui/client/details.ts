@@ -94,6 +94,7 @@ export function inspector(s: Snapshot, id: string, text?: string) {
 	);
 	const related = s.decisions.filter((d) => (w ? d.work.includes(w.id) : d.questions.some((q) => q.run === id)));
 	const check = r ? r.check : j?.check;
+	const delivery = j?.commit && j.delivery;
 	const artifacts = s.artifacts.filter((a) => (r ? a.owner === id : j && a.job === j.id));
 	const controls = r ? active(r) : w && ["open", "deferred"].includes(w.status);
 	return h`<div class="detail-scroll" data-scroll="${id}">
@@ -128,6 +129,12 @@ export function inspector(s: Snapshot, id: string, text?: string) {
 	${r && action("trace", "View activity", "terminal", id)}
 	${assignments.length > 0 && h`<h3>Assignments</h3>${runLinks(assignments)}`}
 	${j && h`<h3>Task branch</h3>${j.id !== id && inspect(j.id, j.objective, "branch")}<pre>${j.branch}\n${j.commit ?? "Open"}</pre>${j.worktree && h`<p class="fine">${j.worktree.reason}</p><pre>${j.cwd}</pre>`}${j.id === id && s.work.filter((item) => item.job === j.id).map((item) => inspect(item.id, item.objective))}`}
+	${
+		delivery &&
+		h`<h3>Delivery · ${title(delivery.stage)}</h3>
+	<p>${delivery.number && h`<a class="link" href="https://github.com/${delivery.repository}/pull/${delivery.number}" target="_blank" rel="noopener noreferrer">PR #${delivery.number}</a> · `}${delivery.repository} → ${delivery.base}</p>
+	${delivery.note && h`<p class="fine">${delivery.note}</p>`}${delivery.mergeCommit && h`<pre>${delivery.mergeCommit}</pre>`}`
+	}
 	${r?.worktree && h`<h3>Assignment workspace</h3><p>${r.worktree.reason}</p><pre>${r.worktree.path}</pre>`}\n ${!!r?.changedCount && h`<h3>${r.integrated ? "Accepted" : r.rejection ? "Rejected" : "Proposed"} patch</h3><pre>${r.rejection ?? ""}\n${r.changed?.join("\n")}</pre>`}
 	${check && h`<h3>Last check · ${w?.stale || r?.verification?.stale ? "Stale" : check.passed ? "Passed" : "Failed"}</h3><pre>${check.command}</pre>`}
 	${!r && j && s.operations.filter((o) => o.job === j.id).map((o) => h`<div class="row op">${title(o.action)} ${status(o.status)} ${!o.ended && action("cancel", "Cancel", "stop", o.id, "quiet")}</div>`)}

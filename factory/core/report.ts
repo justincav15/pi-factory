@@ -171,7 +171,13 @@ export function reportTotals(
 			};
 		});
 	return {
-		job: job && { id: job.id, objective: job.objective, branch: job.branch, commit: job.commit },
+		job: job && {
+			id: job.id,
+			objective: job.objective,
+			branch: job.branch,
+			commit: job.commit,
+			delivery: job.delivery,
+		},
 		elapsedMs,
 		profiles,
 		peakConcurrency,

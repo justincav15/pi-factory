@@ -188,12 +188,16 @@ export function inspect(
 				artifacts: artifactList(state),
 			};
 		// The default stays proportional to unfinished work, however long the session has run.
-		const open = [...state.jobs.values()].filter((job) => !job.commit);
+		const open = [...state.jobs.values()].filter(
+			(job) => !job.commit || (job.delivery && job.delivery.stage !== "merged"),
+		);
 		const current = agents.filter((agent) => outstanding(state.run(agent.id)));
 		const artifacts = artifactList(state).filter((a) => !a.job || open.some((job) => job.id === a.job));
 		return {
 			active: state.activeJobId,
-			jobs: open.map(({ id, objective, branch, check }) => ({
+			jobs: open.map(({ id, objective, branch, check, delivery, commit }) => ({
+				commit,
+				delivery: delivery && { stage: delivery.stage, number: delivery.number, note: delivery.note },
 				id,
 				objective: brief(objective, 140),
 				branch,
@@ -293,6 +297,7 @@ export function continuation(state: SessionState) {
 			cwd: job.cwd,
 			requirements: job.requirements,
 			commit: job.commit,
+			delivery: job.delivery?.stage,
 			check: job.check?.evidence,
 		},
 		workCount: state.work.size,

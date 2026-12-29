@@ -2,6 +2,7 @@
 import { defineTool, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { LEAD } from "../core/contracts.ts";
+import { deliver } from "../core/delivery.ts";
 import type { Factory } from "../core/factory.ts";
 import * as jobs from "../core/jobs.ts";
 import { type JobAction, jobRules } from "../core/permissions.ts";
@@ -22,6 +23,7 @@ const fields = {
 	title: optionalString,
 	content: optionalString,
 	summary: optionalString,
+	delivery: Type.Optional(Type.Enum(["local", "pr"] as const, { type: "string" })),
 	previous: optionalString,
 	inputs: Type.Optional(Type.Array(Type.String())),
 	command: optionalString,
@@ -64,7 +66,11 @@ export function jobTool(getFactory: () => Factory, actor: string, allowed: JobAc
 			if (actor === LEAD && factory.detachedLead && background.has(params.action)) {
 				const request: JobRequest = params;
 				const jobId = required(
-					params.action === "reopen" ? request.id : (request.jobId ?? factory.state.activeJobId),
+					params.action === "reopen"
+						? request.id
+						: params.action === "deliver"
+							? request.jobId
+							: (request.jobId ?? factory.state.activeJobId),
 					"jobId",
 				);
 				// Quick actions on an idle branch answer in this turn. Anything else reports back when it ends.
@@ -95,7 +101,7 @@ export function jobTool(getFactory: () => Factory, actor: string, allowed: JobAc
 }
 
 // A detached lead runs these on the job's serial queue. Quick ones return inline when nothing is ahead of them.
-const background = new Set<JobAction>(["accept", "reject", "verify", "finish", "snapshot", "reopen"]);
+const background = new Set<JobAction>(["accept", "reject", "verify", "finish", "deliver", "snapshot", "reopen"]);
 const quick = new Set<JobAction>(["reject", "snapshot"]);
 
 /** What the operation targets, for inspection. Content stays in the artifact it produces. */
@@ -108,6 +114,7 @@ function operationParams({ id, ids, command, title, reason }: JobRequest) {
 // Conflict and check failures return useful evidence even when a command did not throw.
 function operationFailed(output: Awaited<ReturnType<typeof executeJob>>) {
 	if (typeof output !== "object") return false;
+	if ("delivery" in output && output.delivery?.stage === "blocked") return true;
 	if ("passed" in output) return !output.passed;
 	if (!("patches" in output)) return false;
 	if (output.patches.some((p) => p.error)) return true;
@@ -190,7 +197,9 @@ async function executeJob(
 		case "verify":
 			return jobs.verify(factory, actor, params.command, signal, jobId);
 		case "finish":
-			return jobs.finish(factory, title, jobId);
+			return jobs.finish(factory, title, jobId, { limit: params.delivery, summary: params.summary, signal });
+		case "deliver":
+			return deliver(factory, required(jobId, "jobId"), signal);
 	}
 }
 

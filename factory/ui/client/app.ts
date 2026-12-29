@@ -476,8 +476,8 @@ async function submit(form: HTMLFormElement) {
 	}
 	if (action === "roles" && editor) {
 		editor.update(form);
-		const { overrides, limit, revision } = editor.data;
-		const result = await command("save", "", "", { overrides, limit, revision });
+		const { overrides, limit, revision, delivery } = editor.data;
+		const result = await command("save", "", "", { overrides, limit, revision, delivery });
 		editor.data = result;
 		editor.saved = true;
 		editor.dirty = false;
