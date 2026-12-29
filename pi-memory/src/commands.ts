@@ -7,12 +7,17 @@ import type { Host } from "./host.ts";
 import { primaryText, searchText } from "./recall.ts";
 import { describe, renderDocument } from "./render.ts";
 
-const help = `/memory on | off | status | core | list | search <query> | show <id> | history <id>
+const help = `/memory status | core | list | search <query> | show <id> | history <id>
 /memory remember <id> <fact> | correct <id> <replacement> | approve <id> | retire <id>
 /memory share <id> | rollback <id> <revision> | forget <id> | episodes <query>
 /memory configure <provider/model> [hours] [--manual] | dream | requeue | unschedule
 /memory enable --project | disable --project
 Prefix a user-entered preference with personal/ to share it across trusted projects.`;
+
+export const cliHelp = `${help.replaceAll("/memory ", "pi-factory memory ")}
+Use /memory on or /memory off inside a chat to change that chat only.`;
+const chatHelp = `/memory on | off
+${help}`;
 
 /** Preserve whitespace in facts and code supplied by the operator. */
 export function parseChatArgs(input: string) {
@@ -28,7 +33,7 @@ export async function command(host: Host, args: string[]) {
 	// Recovery controls must remain usable with chat or project memory off.
 	switch (action) {
 		case "help":
-			return help;
+			return session ? chatHelp : cliHelp;
 		case "status":
 			return status(host);
 		case "on":
@@ -38,13 +43,14 @@ export async function command(host: Host, args: string[]) {
 			return store.enabled(project, session) ? "Memory on for this chat." : "Memory off. No recall or capture.";
 		case "enable":
 		case "disable":
-			if (id !== "--project" || rest.length) throw new Error(`Use /memory ${action} --project.`);
+			if (id !== "--project" || rest.length)
+				throw new Error(`Use ${session ? "/memory" : "pi-factory memory"} ${action} --project.`);
 			store.setProject(project, action === "enable");
 			return `Project memory ${action}d.`;
 		case "unschedule":
 			saveSettings(home, { ...loadSettings(home), scheduled: false });
 			host.timer(false);
-			return "Removed the memory timer. Manual dreaming is available.";
+			return "Scheduled memory refinement is off.";
 	}
 
 	if (!store.enabled(project, session)) throw new Error("Memory is off. Enable project and chat memory to continue.");
@@ -89,7 +95,7 @@ export async function command(host: Host, args: string[]) {
 		case "forget":
 			return edit(store, project, action, id, rest.join(" "));
 		default:
-			return help;
+			return session ? chatHelp : cliHelp;
 	}
 }
 
@@ -147,6 +153,6 @@ function status({ store, project, home, session }: Host) {
 		recent
 			? `Last dream ${new Date(Number(recent.timestamp)).toISOString()} · ${recent.result} · $${Number(recent.cost).toFixed(4)}`
 			: "No dreams yet.",
-		"Use /memory help for commands.",
+		session ? "Use /memory help for commands." : "Use pi-factory memory --help for commands.",
 	].join("\n");
 }

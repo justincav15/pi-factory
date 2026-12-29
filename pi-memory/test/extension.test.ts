@@ -200,6 +200,10 @@ test("Factory's checkout commands can inspect memory without authentication or F
 	assert.equal(prefix.status, 0, prefix.stderr);
 	assert.match(prefix.stdout, /Use the local suite/);
 	assert.match(memory("dream"), /No eligible/);
+	assert.match(memory("status"), /pi-factory memory --help/);
+	assert.match(memory("--help"), /pi-factory memory configure/);
+	assert.match(memory("unschedule"), /refinement is off/);
+	assert.match(memory("unschedule"), /refinement is off/);
 	assert.ok(!existsSync(join(agentDir, "factory.json")));
 });
 

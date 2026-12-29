@@ -1,7 +1,7 @@
 // A separate timer per Pi agent directory. Unit files contain executable paths, never credentials.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,6 +78,8 @@ export function manageTimer(home: string, launch?: string[]) {
 		systemctl("daemon-reload");
 		systemctl("enable", "--now", `${name}.timer`);
 	} else {
+		// Manual-only installations have no units and may not have systemd at all.
+		if (!existsSync(timer) && !existsSync(service)) return;
 		systemctl("disable", "--now", `${name}.timer`);
 		rmSync(timer, { force: true });
 		rmSync(service, { force: true });
