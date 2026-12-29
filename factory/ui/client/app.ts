@@ -90,6 +90,7 @@ const nav: [string, string, Icon][] = [
 	["history", "Session history", "history"],
 	["roles", "Configure roles", "settings"],
 ];
+const searchShortcut = navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K";
 function chrome() {
 	const count = pending(s).length;
 	const rail = h`<button class="logo" data-cmd="board" title="Pi Factory" aria-label="Pi Factory"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M4 9 16 2l12 7-12 7zm0 4 12 7 12-7v5l-12 7-12-7zm0 9 9 5v4l-9-5z"/></svg></button>
@@ -101,7 +102,7 @@ function chrome() {
 	paint(
 		get("bar"),
 		h`<b>Pi Factory</b><span class="divider"></span><button data-cmd="history" class="project" title="${s.cwd}">${icon("folder", 16)}<span>${s.project}</span>${icon("down", 13)}</button>
-	<button data-cmd="search" class="search" aria-label="Search session">${icon("search", 16)}<span>Search session</span><kbd>⌘ K</kbd></button>
+	<button data-cmd="search" class="search" aria-label="Search session" aria-keyshortcuts="Control+K Meta+K">${icon("search", 16)}<span>Search session</span><kbd>${searchShortcut}</kbd></button>
 	<div class="spacer"></div><span class="connection ${connected ? "" : "offline"}"><i class="dot"></i>${connected ? "Live" : "Reconnecting"}</span>
 	<button class="cost" data-cmd="activity" title="Reported session cost, including the lead">${money(cost(s), s.metrics.pricing === "reported")}</button>${action("chat", "Chat with lead", "chat", "", "icon-only")}`,
 	);

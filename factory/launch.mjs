@@ -1,5 +1,5 @@
 // Dispatch private memory commands before loading Pi chat defaults or Factory profiles.
-import { existsSync } from "node:fs";
+import { existsSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,25 @@ const dir = resolve(
 );
 const memory = resolve(import.meta.dirname, "../pi-memory");
 const commandIndex = args[0] === "--agent-dir" ? 2 : 0;
+const help = args.length === commandIndex + 1 && ["-h", "--help"].includes(args[commandIndex]);
+if (help) {
+	// execve replaces the process, so flush the launcher commands before Pi prints its own help.
+	writeSync(
+		1,
+		`Pi Factory
+
+  pi-factory                   Start a terminal session in this project
+  pi-factory ui                Open a local browser workspace via a private URL
+  pi-factory ui --continue     Resume the latest session in this directory
+  pi-factory ui --help         Show browser options
+  pi-factory memory --help     Show memory management commands
+
+Put --agent-dir PATH before the command to use a separate Pi directory.
+The Pi commands and options below apply to the terminal launcher.
+
+`,
+	);
+}
 if (args[commandIndex] === "ui") {
 	process.env.PI_CODING_AGENT_DIR = dir;
 	process.execve(
@@ -34,12 +53,17 @@ if (args[commandIndex] === "memory") {
 		process.env,
 	);
 }
-// The pinned npm package. Resolve it only when launching Pi so memory commands work without it.
-const cli = [join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle/cli.js")];
-const commands = ["auth", "install", "remove", "update", "list", "config", "mcp"];
-if (!commands.includes(args[commandIndex])) {
+async function addChatDefaults(cli) {
 	const { loadConfig, THINKING_LEVELS } = await import("./core/config.ts");
-	const { lead } = loadConfig(dir).profiles;
+	let lead;
+	try {
+		lead = loadConfig(dir).profiles.lead;
+	} catch (error) {
+		writeSync(2, `pi-factory: ${error.message}\n`);
+		// Pi can still show its help, but never start a chat without the configured roles.
+		if (help) return;
+		process.exit(1);
+	}
 	cli.push("-e", join(import.meta.dirname, "index.ts"));
 	// The package is optional. Loading the Factory extension directly never loads siblings.
 	if (existsSync(join(memory, "index.ts"))) cli.push("-e", join(memory, "index.ts"));
@@ -48,4 +72,9 @@ if (!commands.includes(args[commandIndex])) {
 	const hasThinkingSuffix = THINKING_LEVELS.some((level) => model?.endsWith(`:${level}`));
 	if (!args.includes("--thinking") && !hasThinkingSuffix) cli.push("--thinking", lead.thinking);
 }
+
+// Resolve pinned Pi only for the terminal. Administrative commands do not need Factory settings.
+const cli = [join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle/cli.js")];
+const commands = ["auth", "install", "remove", "update", "list", "config", "mcp"];
+if (!commands.includes(args[commandIndex])) await addChatDefaults(cli);
 process.execve(process.execPath, [process.execPath, ...cli, ...args], process.env);

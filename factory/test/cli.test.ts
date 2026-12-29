@@ -143,6 +143,43 @@ test("Pi package commands after --agent-dir skip Factory configuration", async (
 	assert.match(result.stdout, /No packages installed/);
 });
 
+test("launcher help exposes the browser and rejects invalid ports before opening a chat", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "factory-help-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const agent = join(dir, "agent");
+	const run = (...args: string[]) =>
+		spawnSync(resolve(import.meta.dirname, "../../bin/pi-factory"), ["--agent-dir", agent, ...args], {
+			cwd: dir,
+			encoding: "utf8",
+			timeout: 15000,
+			env: { PATH: process.env.PATH, HOME: dir, PI_NO_LOCAL_LLM: "1" },
+		});
+	const help = run("--help");
+	assert.equal(help.status, 0, help.stderr);
+	assert.match(help.stdout, /pi-factory ui --continue/);
+	assert.match(help.stdout, /pi-factory memory --help/);
+	assert.match(help.stdout, /--factory-foreground/);
+	const browser = run("ui", "--help");
+	assert.equal(browser.status, 0, browser.stderr);
+	assert.match(browser.stdout, /--no-memory/);
+	// A malformed invocation must fail before reading settings or changing a resumed chat.
+	mkdirSync(agent, { recursive: true });
+	writeFileSync(join(agent, "factory.json"), "private-value");
+	const invalid = run("ui", "--continue", "--no-memory", "--port", "65536");
+	assert.equal(invalid.status, 1);
+	assert.match(invalid.stderr, /65535 for --port/);
+	assert.doesNotMatch(invalid.stderr, /SyntaxError|RangeError|node:/);
+	const fallback = run("-h");
+	assert.equal(fallback.status, 0, fallback.stderr);
+	assert.match(fallback.stdout, /pi-factory ui --continue/);
+	assert.match(fallback.stdout, /Usage:/);
+	for (const result of [fallback, run("ui"), run("--print", "hello")]) {
+		if (result !== fallback) assert.equal(result.status, 1, result.stderr);
+		assert.match(result.stderr, /Invalid JSON in .*factory\.json/);
+		assert.doesNotMatch(result.stderr, /private-value|SyntaxError|node:/);
+	}
+});
+
 test("missing optional memory commands stop before launching a chat", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "factory-alone-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));

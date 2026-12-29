@@ -86,6 +86,19 @@ async function connect(
 	return { get, post, state, initial, origin, headers, endpoint, until, agentDir, path, cwd };
 }
 
+test("an occupied port cannot change memory on a resumed chat", timeout, async (t) => {
+	const { initial, origin, cwd, get, post, until } = await connect(t, "live", false);
+	const memory = async () => (await (await get(`strata?session=${initial.id}&section=topics`)).json()).enabled;
+	assert.equal((await post("prompt", { text: "Start scout" })).status, 200);
+	await until((s) => s.decisions.length === 1 && !s.busy);
+	assert.equal(await memory(), true);
+	const port = Number(new URL(origin).port);
+	await assert.rejects(serve({ cwd, port, continuing: true, noMemory: true, extension: scriptedProvider }), {
+		code: "EADDRINUSE",
+	});
+	assert.equal(await memory(), true);
+});
+
 test("local API protects session state, streams updates and resumes only the chosen decision", timeout, async (t) => {
 	const { get, post, initial, origin, headers, endpoint, until, state } = await connect(t);
 	assert.equal((await fetch(endpoint("state"))).status, 401);

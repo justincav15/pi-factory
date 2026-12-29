@@ -62,7 +62,16 @@ export const defaultVerifyTimeoutMinutes = 30;
 
 export function loadConfig(dir: string): FactoryConfig {
 	const path = join(dir, "factory.json");
-	return parseConfig(existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {}, path);
+	if (!existsSync(path)) return parseConfig({}, path);
+	let input: unknown;
+	try {
+		input = JSON.parse(readFileSync(path, "utf8"));
+	} catch (error) {
+		// JSON.parse can quote private settings in its error message.
+		if (error instanceof SyntaxError) throw new Error(`Invalid JSON in ${path}.`);
+		throw error;
+	}
+	return parseConfig(input, path);
 }
 
 export function parseConfig(input: unknown, path = "factory.json"): FactoryConfig {

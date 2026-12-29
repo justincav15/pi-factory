@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Install the pinned Pi and both extensions, put pi-factory on PATH and start memory refinement. Safe to rerun.
+# Install the pinned Pi and extensions, link the launcher and configure memory once.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root"
-node -e 'if (Number(process.versions.node.split(".")[0]) < 26) throw new Error("Use Node 26 or newer (see .nvmrc).")'
+if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) < 26 ? 1 : 0)'; then
+	echo "Pi Factory requires Node 26 or newer. See .nvmrc, then rerun ./setup.sh." >&2
+	exit 1
+fi
 npm ci --ignore-scripts --no-audit --no-fund
 
 dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
@@ -27,4 +30,13 @@ if [[ ! -e "$dir/memory/config.json" ]]; then
 	fi
 fi
 "$root/bin/pi-factory" --version
-printf 'Run pi-factory from your project. Log in once with: pi-factory auth login openai --api-key\n'
+command_name=pi-factory
+if [[ ! "$launcher" -ef "$root/bin/pi-factory" ]]; then
+	printf 'Kept the existing launcher at %s. Use this checkout directly.\n' "$launcher"
+	printf -v command_name '%q' "$root/bin/pi-factory"
+elif [[ ! "$(command -v pi-factory || true)" -ef "$launcher" ]]; then
+	echo 'Add this line to your shell profile and run it in this terminal.'
+	echo '  export PATH="$HOME/.local/bin:$PATH"'
+fi
+printf 'For the default OpenAI roles, log in with %s auth login openai --api-key\n' "$command_name"
+printf 'From your project, run %s ui for the browser or %s for the terminal.\n' "$command_name" "$command_name"

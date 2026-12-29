@@ -60,7 +60,7 @@ export async function serve({
 		}, 120);
 	}
 	const options = { cwd, notify, extension, noMemory };
-	let app = await openWorkspace(options, continuing ? (await sessions(cwd))[0]?.path : undefined);
+	let app: Awaited<ReturnType<typeof openWorkspace>>;
 	let switching = false;
 	async function switchTo(key: string) {
 		if (app.busy()) throw new Error("Finish or cancel active work before switching sessions.");
@@ -93,7 +93,7 @@ export async function serve({
 			res.end(JSON.stringify(value ?? {}));
 		}
 		try {
-			if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== `http://${host}`))
+			if (!host || req.headers.host !== host || (req.headers.origin && req.headers.origin !== `http://${host}`))
 				return json({ error: "Forbidden origin." }, 403);
 			const { pathname, searchParams } = new URL(req.url ?? "/", `http://${host}`);
 			if (!pathname.startsWith("/api/")) {
@@ -179,29 +179,46 @@ export async function serve({
 			json({ error: e instanceof Error ? e.message : String(e) }, 400);
 		}
 	});
+	function stopListening() {
+		for (const client of clients) client.end();
+		server.close();
+		server.closeAllConnections();
+		clearTimeout(timer);
+	}
+	// Resuming with --no-memory persists a chat opt-out. Reserve the port before touching the session.
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
-		server.listen(port, "127.0.0.1", () => resolve());
-	}).catch(async (error) => {
-		await app.close();
-		throw error;
+		server.listen(port, "127.0.0.1", () => {
+			server.off("error", reject);
+			resolve();
+		});
 	});
-	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("No loopback port.");
-	host = `127.0.0.1:${address.port}`;
+	try {
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("No loopback port.");
+		app = await openWorkspace(options, continuing ? (await sessions(cwd))[0]?.path : undefined);
+		host = `127.0.0.1:${address.port}`;
+	} catch (error) {
+		stopListening();
+		throw error;
+	}
 	return {
 		url: `http://${host}/#${token}`,
 		async close() {
-			for (const client of clients) client.end();
-			server.close();
-			server.closeAllConnections();
-			clearTimeout(timer);
+			stopListening();
 			await app.close();
 		},
 	};
 }
 
-if (import.meta.main) {
+const usage = `pi-factory [--agent-dir PATH] ui [--continue] [--port NUMBER] [--no-memory]
+
+Open the printed private URL and keep the process running. Press Ctrl+C to stop.
+  --continue    Reopen the latest session in this directory if one exists.
+  --port        Use a loopback port from 1 to 65535. Omit it or use 0 for an available port.
+  --no-memory   Disable recall and capture for chats opened here, including on resume.`;
+
+async function main() {
 	const { values } = parseArgs({
 		options: {
 			port: { type: "string" },
@@ -211,17 +228,26 @@ if (import.meta.main) {
 		},
 	});
 	if (values.help) {
-		console.log(
-			"pi-factory [--agent-dir PATH] ui [--continue] [--port NUMBER] [--no-memory]\nOpen the printed private URL to work in this project. Use --continue to reopen its latest session.",
-		);
-		process.exit(0);
+		console.log(usage);
+		return;
 	}
+	const port = values.port ?? "0";
+	if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Use a whole number from 0 to 65535 for --port.");
 	const server = await serve({
-		port: Number(values.port ?? 0),
+		port: Number(port),
 		continuing: values.continue,
 		noMemory: values["no-memory"],
 	});
 	console.log(`Pi Factory  ${server.url}\nKeep this URL private. Press Ctrl+C to stop the session.`);
 	process.once("SIGINT", () => void server.close());
 	process.once("SIGTERM", () => void server.close());
+}
+
+if (import.meta.main) {
+	main().catch((error) => {
+		const message =
+			error.code === "EADDRINUSE" ? "Port in use. Omit --port to select an available port." : error.message;
+		console.error(`pi-factory ui: ${message}\n${usage.split("\n")[0]}`);
+		process.exitCode = 1;
+	});
 }
