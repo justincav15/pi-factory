@@ -256,6 +256,16 @@ export async function releaseWorktree(repositoryRoot: string, directory: string,
 	}
 }
 
+/** Remove the copy of a workflow attempt that was not kept. If it finished, its saved patch holds the work. */
+export async function discardWorktree(repositoryRoot: string, directory: string, run: Run) {
+	if (!run.base || !run.result || run.pending || !existsSync(run.cwd)) return;
+	try {
+		if (managedWorkspace(directory, run.id, run.cwd)) await removeWorktree(repositoryRoot, run.cwd);
+	} catch {
+		// Best effort, like releaseWorktree. /prune lists whatever is left.
+	}
+}
+
 /** Keep even ignored data on committed branches, except for known links back to the checkout. */
 export async function cleanupProblem(cwd: string, { from, patterns }: SharedPaths, commit: string, branch: string) {
 	const status = await git(cwd, [

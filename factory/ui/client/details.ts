@@ -102,8 +102,9 @@ export function inspector(s: Snapshot, id: string, text?: string) {
 	<h2>${r?.objective ?? w?.objective ?? j?.objective}</h2>
 	${
 		r &&
-		h`<p class="fine">${r.model} · ${r.thinking} · ${duration(r.elapsedMs)} · ${num(r.tokens)} tokens · ${money(r.cost, r.priced)}</p>
-	<p class="fine">${duration(r.queueMs)} queued · ${duration(r.executionMs)} running${r.notify === "batch" ? " · Grouped results" : ""}</p>
+		h`<p class="fine">${r.workflow ? `Workflow · ${r.workflow.workers} workers` : `${r.model} · ${r.thinking}`} · ${duration(r.elapsedMs)} · ${num((r.workflow ?? r).tokens)} tokens · ${money((r.workflow ?? r).cost, r.workflow ? assignments.every((v) => v.priced) : r.priced)}</p>
+	${r.workflow?.step && h`<p class="fine">${active(r) ? "Now" : "Last step"} · ${r.workflow.step}</p>`}
+	${!r.workflow && h`<p class="fine">${duration(r.queueMs)} queued · ${duration(r.executionMs)} running${r.notify === "batch" ? " · Grouped results" : ""}</p>`}
 	${r.reassigns && inspect(r.reassigns, "Previous attempt")}
 	${r.work && inspect(r.work, "Parent task")}${r.parent !== "lead" && inspect(r.parent, `Delegated by ${r.parent}`)}
 	${!!r.scope?.length && h`<h3>Scope</h3><pre>${r.scope.join("\n")}</pre>`}`
@@ -126,7 +127,7 @@ export function inspector(s: Snapshot, id: string, text?: string) {
 	${r?.findings?.map((f) => h`<p>${f}</p>`)}
 	${!!r?.decisions?.length && h`<h3>Agent decisions</h3>${r.decisions.map((d) => h`<p>${d}</p>`)}`}
 	${r?.preview && active(r) && h`<h3>${r.preview.label} · ${time(r.preview.time)}</h3><pre>${r.preview.text}</pre>`}
-	${r && action("trace", "View activity", "terminal", id)}
+	${r && !r.workflow && action("trace", "View activity", "terminal", id)}
 	${assignments.length > 0 && h`<h3>Assignments</h3>${runLinks(assignments)}`}
 	${j && h`<h3>Task branch</h3>${j.id !== id && inspect(j.id, j.objective, "branch")}<pre>${j.branch}\n${j.commit ?? "Open"}</pre>${j.worktree && h`<p class="fine">${j.worktree.reason}</p><pre>${j.cwd}</pre>`}${j.id === id && s.work.filter((item) => item.job === j.id).map((item) => inspect(item.id, item.objective))}`}
 	${
@@ -135,7 +136,7 @@ export function inspector(s: Snapshot, id: string, text?: string) {
 	<p>${delivery.number && h`<a class="link" href="https://github.com/${delivery.repository}/pull/${delivery.number}" target="_blank" rel="noopener noreferrer">PR #${delivery.number}</a> · `}${delivery.repository} → ${delivery.base}</p>
 	${delivery.note && h`<p class="fine">${delivery.note}</p>`}${delivery.mergeCommit && h`<pre>${delivery.mergeCommit}</pre>`}`
 	}
-	${r?.worktree && h`<h3>Assignment workspace</h3><p>${r.worktree.reason}</p><pre>${r.worktree.path}</pre>`}\n ${!!r?.changedCount && h`<h3>${r.integrated ? "Accepted" : r.rejection ? "Rejected" : "Proposed"} patch</h3><pre>${r.rejection ?? ""}\n${r.changed?.join("\n")}</pre>`}
+	${r?.worktree && h`<h3>Assignment workspace</h3><p>${r.worktree.reason}</p><pre>${r.worktree.path}</pre>`}\n ${!!r?.changedCount && h`<h3>${r.integrated ? "Accepted" : r.unused ? "Unused" : r.rejection ? "Rejected" : "Proposed"} patch</h3><pre>${r.rejection ?? ""}\n${r.changed?.join("\n")}</pre>`}
 	${check && h`<h3>Last check · ${w?.stale || r?.verification?.stale ? "Stale" : check.passed ? "Passed" : "Failed"}</h3><pre>${check.command}</pre>`}
 	${!r && j && s.operations.filter((o) => o.job === j.id).map((o) => h`<div class="row op">${title(o.action)} ${status(o.status)} ${!o.ended && action("cancel", "Cancel", "stop", o.id, "quiet")}</div>`)}
 	${evidence(s, [w?.request, w?.evidence, check?.evidence, ...artifacts.map((a) => a.key)])}

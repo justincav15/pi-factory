@@ -7,7 +7,7 @@ import { readMarkdown } from "./markdown.ts";
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export const workspaceToolNames = ["read", "grep", "find", "ls", "edit", "write", "bash"];
-export const capabilities = ["delegate", "edit", "verify", "research"] as const;
+export const capabilities = ["delegate", "edit", "verify", "research", "workflow"] as const;
 export type Capability = (typeof capabilities)[number];
 
 export interface AgentProfile {
@@ -30,8 +30,18 @@ export interface DeliveryTarget {
 	mode: "pr" | "merge";
 }
 
+/** Workflows stop starting workers at any of these. The last one covers every workflow in the session. */
+export interface WorkflowLimits {
+	workersAtOnce: number;
+	workers: number;
+	costUsd: number;
+	sessionCostUsd: number;
+}
+
 export interface FactoryConfig {
 	profiles: Profiles;
+	/** Defaults apply to any limit left out. */
+	workflowLimits?: Partial<WorkflowLimits>;
 	/** Standing operator grants, pinned to a checkout, GitHub repository and target branch. */
 	delivery?: Record<string, DeliveryTarget>;
 	maxConcurrentChildren?: number;
@@ -67,6 +77,12 @@ export const defaultProfiles = loadRoles(fileURLToPath(new URL("../roles", impor
 
 export const defaultShared = ["node_modules"];
 export const defaultVerifyTimeoutMinutes = 30;
+export const defaultWorkflowLimits: WorkflowLimits = {
+	workersAtOnce: 12,
+	workers: 100,
+	costUsd: 5,
+	sessionCostUsd: 20,
+};
 
 export function loadConfig(dir: string): FactoryConfig {
 	const path = join(dir, "factory.json");
@@ -99,6 +115,7 @@ export function parseConfig(input: unknown, path = "factory.json"): FactoryConfi
 				"requiredChecks",
 				"delivery",
 				"verifyTimeoutMinutes",
+				"workflowLimits",
 			].includes(field)
 		)
 			throw new Error(`Unknown field ${field} in ${path}`);
@@ -107,6 +124,7 @@ export function parseConfig(input: unknown, path = "factory.json"): FactoryConfi
 		config.maxConcurrentChildren = positiveInteger(path, "maxConcurrentChildren", input.maxConcurrentChildren);
 	if (input.verifyTimeoutMinutes !== undefined)
 		config.verifyTimeoutMinutes = positiveInteger(path, "verifyTimeoutMinutes", input.verifyTimeoutMinutes);
+	if (input.workflowLimits !== undefined) config.workflowLimits = parseWorkflowLimits(path, input.workflowLimits);
 	if (input.delivery !== undefined) {
 		if (!isRecord(input.delivery)) throw new Error(`${path} delivery must be an object.`);
 		config.delivery = {};
@@ -189,6 +207,20 @@ export function parseConfig(input: unknown, path = "factory.json"): FactoryConfi
 
 export function validRepository(name: string) {
 	return /^[a-zA-Z0-9][a-zA-Z0-9-]*\/[\w.-]+$/.test(name) && !/\/\.{1,2}$/.test(name);
+}
+
+function parseWorkflowLimits(path: string, value: unknown): Partial<WorkflowLimits> {
+	if (!isRecord(value)) throw new Error(`${path} workflowLimits must be an object.`);
+	const limits: Partial<WorkflowLimits> = {};
+	for (const [field, limit] of Object.entries(value)) {
+		const name = `workflowLimits.${field}`;
+		if (field === "workersAtOnce" || field === "workers") limits[field] = positiveInteger(path, name, limit);
+		else if (field !== "costUsd" && field !== "sessionCostUsd") throw new Error(`Unknown field ${name} in ${path}`);
+		else if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0)
+			throw new Error(`${path} ${name} must be a positive amount in dollars.`);
+		else limits[field] = limit;
+	}
+	return limits;
 }
 
 function positiveInteger(path: string, field: string, value: unknown) {

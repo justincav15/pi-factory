@@ -1,5 +1,5 @@
 // Outcome and coordination measures for the current conversation, independent of the run filter.
-import { bot, cost, duration, h, money, num, type Snapshot } from "./common.ts";
+import { bot, cost, duration, h, money, num, type Snapshot, title } from "./common.ts";
 
 function group(name: string, rows: [string, number | string][]) {
 	return h`<section><h3>${name}</h3><dl>${rows.map(
@@ -47,7 +47,17 @@ export function performance(s: Snapshot) {
 		["Failed checks", `${m.verificationFailures} · ${m.failuresAfterReview} after review`],
 		["Reassignments", `${m.reassignments} · ${money(m.reworkCost, m.reworkPriced)}`],
 		["Unsuccessful runs", money(m.failedCost, m.failedPriced)],
-	])}</div>
+	])}
+	${
+		Object.keys(s.workflows).length > 0 &&
+		group(
+			"Workflows",
+			Object.entries(s.workflows).map(([name, w]) => [
+				title(name),
+				`${w.completed} / ${w.runs} completed · ${w.workers} workers, ${w.unused} set aside · ${money(w.cost, w.priced)}`,
+			]),
+		)
+	}</div>
 	<details class="metric-key" data-fold="metric-key"><summary>How these are measured</summary>
 	<p>Each verified task counts once. Splitting one request into more tasks can lower the cost per task without reducing total spend. A verified legacy job counts once. First checks cover distinct job requirements. Cost includes planning, reviews and retries. Failed and replacement runs can overlap.</p>
 	<p>Agent and decision times are summed, including parallel work. Check time can overlap agent runtime. Later failures are reported for the same job and may concern a different change.</p>

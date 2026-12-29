@@ -50,6 +50,11 @@ export function reportTotals(
 	const job = jobId ? state.job(jobId) : undefined;
 	const agents = [];
 	const patches = { accepted: 0, rejected: 0, pending: 0, unreviewed: 0 };
+	const workflows: Record<
+		string,
+		{ runs: number; completed: number; workers: number; unused: number; cost: number; priced: boolean }
+	> = {};
+	const workflowOf = new Map<string, string>();
 	let delegatedTokens = 0;
 	let delegatedCost = 0;
 	let reassignments = 0;
@@ -95,17 +100,38 @@ export function reportTotals(
 		const executing = samples.execution.get(run.id) ?? 0;
 		executionMs += executing;
 		if (run.assignment.workspace === "read") readOnlyCost += run.cost;
-		if (run.result && run.result.status !== "completed") {
+		const { workflow } = run.assignment;
+		const within = workflow?.name ?? workflowOf.get(run.parent);
+		if (within) {
+			workflowOf.set(run.id, within);
+			workflows[within] ??= { runs: 0, completed: 0, workers: 0, unused: 0, cost: 0, priced: true };
+			const total = workflows[within];
+			total.cost += run.cost;
+			total.priced &&= priced;
+			if (!workflow) {
+				total.workers++;
+				if (run.unused) total.unused++;
+			} else {
+				total.runs++;
+				if (run.result?.status === "completed") total.completed++;
+			}
+		}
+		// Stopping an attempt that another one beat is no failure.
+		const beaten = run.unused && run.result?.status === "cancelled";
+		if (run.result && run.result.status !== "completed" && !beaten) {
 			failedCost += run.cost;
 			failedPriced &&= priced;
 		}
 		childCompactions += run.compactions ?? 0;
 		delegatedTokens += run.tokens;
 		delegatedCost += run.cost;
-		const name = run.assignment.profile;
-		profiles[name] ??= { tokens: 0, cost: 0 };
-		profiles[name].tokens += run.tokens;
-		profiles[name].cost += run.cost;
+		// A workflow uses no model. Its workers count under their own roles.
+		if (!workflow) {
+			const name = run.assignment.profile;
+			profiles[name] ??= { tokens: 0, cost: 0 };
+			profiles[name].tokens += run.tokens;
+			profiles[name].cost += run.cost;
+		}
 		if (run.batch && run.dispatchedAt !== undefined)
 			dispatches.set(run.batch, Math.max(dispatches.get(run.batch) ?? 0, run.started - run.dispatchedAt));
 		const queued =
@@ -114,7 +140,8 @@ export function reportTotals(
 		if (run.assignment.reassigns) reassignments++;
 		childQuestions += run.questions.length;
 		const patch = run.candidate && patchDisposition(run);
-		if (patch) patches[patch]++;
+		// An attempt a workflow set aside counts under its workflow. Nobody judged it.
+		if (patch && patch !== "unused") patches[patch]++;
 		agents.push({
 			id: run.id,
 			parent: run.parent,
@@ -130,6 +157,7 @@ export function reportTotals(
 			inputs: currentInputs(run),
 			priced,
 			profile: run.assignment.profile,
+			workflow: workflow?.name,
 			model: run.profile.model,
 			thinking: run.profile.thinking,
 			status: runStatus(run),
@@ -203,6 +231,7 @@ export function reportTotals(
 		reassignments,
 		questions: { children: childQuestions, user: lead.userQuestions },
 		patches,
+		workflows,
 		metrics: {
 			...samples.stats,
 			executionMs,
@@ -227,6 +256,7 @@ export function exportMetrics(state: SessionState, measure: LeadMeasure, now = D
 		lead: report.lead,
 		usage: report.usage,
 		agents: report.agents,
+		workflows: report.workflows,
 		checks: measure.samples.checks,
 		wakes: measure.samples.wakes,
 		concurrency: measure.samples.concurrency,

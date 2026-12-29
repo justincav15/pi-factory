@@ -1,7 +1,7 @@
 // Define what each model sees and how a child returns its final answer.
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 import type { AgentProfile, Profiles } from "../core/config.ts";
 import { type AgentResult, agentResult, currentInputs, LEAD, type Run } from "../core/contracts.ts";
 import { allowedJobActions, mayCall } from "../core/permissions.ts";
@@ -20,6 +20,15 @@ function delegationGuidance(profiles: Profiles, sources: string[] = [], parent?:
 		: delegation;
 }
 
+/** A workflow delegates, so a role needs both capabilities. */
+export function canStartWorkflows({ capabilities }: AgentProfile) {
+	return capabilities.includes("workflow") && capabilities.includes("delegate");
+}
+
+function workflowGuidance(role: AgentProfile) {
+	return canStartWorkflows(role) ? prompt("shared", "workflows") : "";
+}
+
 export function leadPrompt(profiles: Profiles, live = false, sources: string[] = []) {
 	const { lead } = profiles;
 	const actions = allowedJobActions(LEAD, lead);
@@ -27,12 +36,16 @@ export function leadPrompt(profiles: Profiles, live = false, sources: string[] =
 		return [
 			prompt("lead", "live", { instructions: lead.instructions }),
 			lead.capabilities.includes("delegate") ? delegationGuidance(profiles, sources) : "",
+			workflowGuidance(lead),
 			prompt("lead", "requirements"),
 			prompt("shared", "evidence"),
-		].join("\n");
+		]
+			.filter(Boolean)
+			.join("\n");
 	return [
 		prompt("lead", "intro", { instructions: lead.instructions }),
 		lead.capabilities.includes("delegate") ? delegationGuidance(profiles, sources) : "",
+		workflowGuidance(lead),
 		prompt("lead", "requirements"),
 		prompt("shared", "evidence"),
 		actions.includes("create") ? prompt("lead", "create", { workspaceRules: prompt("shared", "workspace") }) : "",
@@ -83,6 +96,7 @@ export function roleInstructions(
 	return [
 		prompt("child", "intro", { profile, workspace, instructions: role.instructions }),
 		role.capabilities.includes("delegate") ? delegationGuidance(profiles, sources, role) : "",
+		workflowGuidance(role),
 		workspace !== "read" ? prompt("child", "scope", { workspaceRules: prompt("shared", "workspace") }) : "",
 		prompt("child", "conduct"),
 		prompt("shared", "evidence"),
@@ -128,7 +142,9 @@ export function assignmentPrompt(state: SessionState, run: Run) {
 			truncated: !allowance || content.length < text.length || undefined,
 		};
 	});
-	return JSON.stringify({ assignment: { ...run.assignment, inputs: pins }, inputs });
+	// submit_result already carries the requested format.
+	const { output: _, ...assignment } = run.assignment;
+	return JSON.stringify({ assignment: { ...assignment, inputs: pins }, inputs });
 }
 
 export interface ResultSubmission {
@@ -146,19 +162,28 @@ const resultSchema = Type.Object({
 	findings: Type.Optional(Type.Array(Type.String())),
 });
 
-/** A schema-checked final answer replaces parsing the child's last message. Submitting ends the child's turn. */
-export function resultTool(): ResultSubmission {
+/**
+ * A schema-checked final answer replaces parsing the child's last message. Submitting ends the child's turn.
+ * A workflow can also ask for data in its own format, which Pi checks before this runs.
+ */
+export function resultTool(output?: object): ResultSubmission {
 	let submitted: AgentResult | undefined;
+	const data = Type.Optional(
+		Type.Unsafe<unknown>({ ...output, description: "What this assignment asks for. Required when completed." }),
+	);
 	const tool = defineTool({
 		name: "submit_result",
 		label: "Submit result",
 		description: "Finish the assignment after all work and checks. Call it alone.",
-		parameters: resultSchema,
-		async execute(_id, params) {
+		parameters: Type.Object({ ...resultSchema.properties, ...(output ? { data } : {}) }),
+		async execute(_id, params: Static<typeof resultSchema> & { data?: unknown }) {
+			if (output && params.status === "completed" && params.data === undefined)
+				throw new Error("Include data in the requested format, or submit failed and say why.");
 			submitted = {
 				...agentResult(params.status, params.summary),
 				decisions: params.decisions ?? [],
 				findings: params.findings ?? [],
+				...(output && { data: params.data }),
 			};
 			return { content: [{ type: "text", text: "Result recorded." }], details: {}, terminate: true };
 		},

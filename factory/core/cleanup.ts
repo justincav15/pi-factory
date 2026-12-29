@@ -96,6 +96,7 @@ function keepReason(factory: Factory, run: Run) {
 function releaseReason(factory: Factory, run: Run) {
 	if (run.job && factory.state.job(run.job).commit) return { reason: "job committed", clean: false };
 	if (run.integrated) return { reason: "patch accepted", clean: false };
+	if (run.unused) return { reason: "attempt not used", clean: false };
 	if (run.rejection) return { reason: "patch rejected", clean: false };
 	if (run.candidate) return { reason: "parent ended without a decision", clean: false };
 	// Failed, cancelled or interrupted work in an open job may exist nowhere else.

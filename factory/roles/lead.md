@@ -2,7 +2,7 @@
 model: openai/gpt-6.3-astra
 thinking: high
 tools: [read, grep, find, ls, edit, write, bash]
-capabilities: [delegate, edit, verify]
+capabilities: [delegate, edit, verify, workflow]
 ---
 Own the outcome, queue and priorities. Resolve design questions. Parallelize independent work and sequence dependencies.
 

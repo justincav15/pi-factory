@@ -3,7 +3,7 @@ import { join } from "node:path";
 import * as git from "../workspace/git.ts";
 import { applyIntegration, capturePatch, checkChanges, prepareIntegration } from "../workspace/patches.ts";
 import { checkScope } from "../workspace/scope.ts";
-import { type Candidate, currentInputs, type Job, LEAD, newId, type Run } from "./contracts.ts";
+import { type Candidate, type Check, currentInputs, type Job, LEAD, newId, type Run } from "./contracts.ts";
 import { deliver, type FinishOptions, prepareDelivery } from "./delivery.ts";
 import type { Factory } from "./factory.ts";
 import type { ArtifactDraft } from "./state.ts";
@@ -309,6 +309,40 @@ async function checkTree(
 		restore();
 		throw error;
 	}
+	const current = () => actor !== LEAD || !job || version === workVersion(state, job);
+	const { output, ...result } = await runCheck(factory, actor, { job, cwd, command, signal, current });
+	const check = { ...result, workVersion: version };
+	if (actor === LEAD) {
+		const latest = state.job(job);
+		state.saveJob({ ...latest, check });
+		const operation = factory.operations.running(latest.id);
+		factory.host.onVerification?.({
+			job: latest.id,
+			command,
+			passed: check.passed,
+			...(operation && { operation }),
+		});
+	} else {
+		state.updateRun(actor, { check });
+	}
+	return { ...check, tail: output.slice(-1200) };
+}
+
+interface CheckRequest {
+	job?: string;
+	cwd: string;
+	command: string;
+	signal?: AbortSignal;
+	/** Whether the requirements this check answers still apply once the command ends. */
+	current?: () => boolean;
+}
+
+/** Run a command in a worktree and save what it printed. A command that changes files cannot pass. */
+export async function runCheck(
+	factory: Factory,
+	actor: string,
+	{ job, cwd, command, signal, current = () => true }: CheckRequest,
+): Promise<Check & { output: string }> {
 	const before = await git.workingTree(cwd);
 	const started = Date.now();
 	const { code, stdout, stderr, killed, truncated } = await factory.host.verify(cwd, command, signal);
@@ -316,32 +350,19 @@ async function checkTree(
 	const after = await git.workingTree(cwd);
 	// A closed branch or cancelled child can no longer publish evidence.
 	factory.requireJobAction(actor, "verify");
-	const passed =
-		!killed &&
-		!signal?.aborted &&
-		code === 0 &&
-		before === after &&
-		(actor !== LEAD || !job || version === workVersion(state, job));
+	const passed = !killed && !signal?.aborted && code === 0 && before === after && current();
 	const summary = JSON.stringify({ command, exitCode: code, passed, before, after, truncated });
-	const evidence = state.publish({
+	const output = `${stdout}\n${stderr}`;
+	const evidence = factory.state.publish({
 		owner: actor,
 		job,
 		kind: "verification",
 		title: command,
-		content: `${summary}\n${stdout}\n${stderr}`,
+		content: `${summary}\n${output}`,
 		summary,
 		tree: before,
 	});
-	const check = { command, tree: before, exitCode: code, passed, evidence, workVersion: version, durationMs };
-	if (actor === LEAD) {
-		const current = state.job(job);
-		state.saveJob({ ...current, check });
-		const operation = factory.operations.running(current.id);
-		factory.host.onVerification?.({ job: current.id, command, passed, ...(operation && { operation }) });
-	} else {
-		state.updateRun(actor, { check });
-	}
-	return { ...check, tail: `${stdout}\n${stderr}`.slice(-1200) };
+	return { command, tree: before, exitCode: code, passed, evidence, durationMs, output };
 }
 
 /** Clear the actor's check and return how to put it back if nothing was run. */

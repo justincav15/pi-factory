@@ -72,8 +72,12 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 
 	return async (assignment: Assignment): Promise<Prepared> => {
 		factory.requireCapability(parent, "delegate");
+		if (assignment.workflow) factory.requireCapability(parent, "workflow");
 		if (!assignment.objective.trim()) throw new Error("Specify a concrete objective.");
-		const { profile, workspace } = resolveProfile(factory.profiles, assignment);
+		const { profile, workspace } = resolveProfile(factory.profiles, assignment, owner?.profile);
+		// A workflow lacks this capability, so nothing under it can start another one, however deep it delegates.
+		if (owner && !owner.profile.capabilities.includes("workflow"))
+			profile.capabilities = profile.capabilities.filter((capability) => capability !== "workflow");
 		if (!mayCall(owner?.profile, assignment.profile, profile))
 			throw new Error("This role belongs to another team. Ask the main lead to coordinate.");
 		if (workspace === "edit") {
@@ -115,7 +119,8 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 			deferred || (factory.baseAtAdmission && workspace === "edit")
 				? undefined
 				: await baseFor(source, workspace, inputs);
-		const capabilities = factory.profiles[assignment.profile].capabilities;
+		// A workflow's own workers review. Its code never does.
+		const capabilities = assignment.workflow ? undefined : factory.profiles[assignment.profile].capabilities;
 		const run: Run = {
 			work,
 			id,
@@ -123,7 +128,9 @@ export function assignmentBatch(factory: Factory, parent: string, sharedInputs: 
 			job,
 			batch,
 			notify: parent === LEAD && factory.detachedLead ? target.notify : undefined,
-			review: workspace === "snapshot" || (capabilities.includes("verify") && !capabilities.includes("edit")),
+			review:
+				capabilities !== undefined &&
+				(workspace === "snapshot" || (capabilities.includes("verify") && !capabilities.includes("edit"))),
 			dispatchedAt,
 			assignment: { ...assignment, scope, inputs, workspace },
 			profile,

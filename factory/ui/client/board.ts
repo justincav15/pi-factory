@@ -74,7 +74,7 @@ function teamList(s: Snapshot, runs: Run[], team: string) {
 	);
 	function member(run: Run): ReturnType<typeof h> {
 		const children = byParent.get(run.id);
-		const row = h`<button class="person" data-cmd="inspect" data-key="${run.id}" title="${run.objective} · ${run.model} · ${title(run.status)}">${bot(run.profile)}<span>${title(run.profile)}<small>${run.objective}</small></span><i class="dot ${run.status}" role="img" aria-label="${title(run.status)}"></i></button>`;
+		const row = h`<button class="person" data-cmd="inspect" data-key="${run.id}" title="${run.objective} · ${run.model} · ${title(run.status)}">${bot(run.profile)}<span>${title(run.profile)}<small>${run.workflow?.step ?? run.objective}</small></span><i class="dot ${run.status}" role="img" aria-label="${title(run.status)}"></i></button>`;
 		return children
 			? h`<details class="family" data-fold="run-${run.id}" open><summary>${icon("right", 13)}${row}</summary><div>${children.map(member)}</div></details>`
 			: row;
@@ -93,7 +93,11 @@ function teamList(s: Snapshot, runs: Run[], team: string) {
 function card(index: BoardIndex, item: BoardItem) {
 	const { work, decision, runs, lane, id } = item;
 	const live = runs.filter(active);
-	const owner = work ? (live.find((r) => r.status === "running") ?? live[0] ?? runs.at(-1)) : runs[0];
+	// A workflow answers for its own workers, including the attempts it stopped or set aside.
+	const workflows = new Set(runs.filter((r) => r.workflow).map((r) => r.id));
+	const owners = runs.filter((r) => !workflows.has(r.parent));
+	const working = owners.filter(active);
+	const owner = work ? (working.find((r) => r.status === "running") ?? working[0] ?? owners.at(-1)) : runs[0];
 	const objective = work?.objective ?? decision?.question ?? runs[0].objective;
 	const caption = work
 		? captionFor(index, work, item, owner)

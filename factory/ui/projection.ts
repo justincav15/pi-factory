@@ -178,6 +178,7 @@ export function snapshot(
 			verifiedPerHour: report.verifiedPerHour,
 		},
 		error,
+		workflows: report.workflows,
 		limit: factory.slots.limit,
 		active: state.activeJobId,
 		roles: Object.entries(profiles).map(([name, p]) => ({

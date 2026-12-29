@@ -36,6 +36,11 @@ export function overlaps(state: SessionState) {
 			paths.set(path, owners);
 		}
 	}
+	// A workflow merges or discards its own workers' patches, so their shared paths are no surprise to the lead.
+	const sameWorkflow = (id: string, other: string) => {
+		const { parent } = state.run(id);
+		return parent === state.run(other).parent && parent !== LEAD && !!state.run(parent).assignment.workflow;
+	};
 	const matches = new Map<string, Set<string>>();
 	function add(id: string, other: string) {
 		const peers = matches.get(id) ?? new Set<string>();
@@ -51,6 +56,7 @@ export function overlaps(state: SessionState) {
 					for (const other of peers) {
 						if (prefix === path && id >= other) continue;
 						if (id === other || parents.get(id)?.has(other) || parents.get(other)?.has(id)) continue;
+						if (sameWorkflow(id, other)) continue;
 						add(id, other);
 						add(other, id);
 					}

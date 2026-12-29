@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { type Static, Type } from "typebox";
 import type { AgentProfile, DeliveryTarget } from "./config.ts";
+import type { WorkflowArgs, WorkflowName } from "./workflows/define.ts";
 
 export const FACTORY_ENTRY = "factory.v1";
 export const WORK_ENTRY = "factory.work.v1";
@@ -36,7 +37,15 @@ export const assignmentSchema = Type.Object(
 	{ additionalProperties: false },
 );
 
-export type Assignment = Static<typeof assignmentSchema>;
+/** What the harness adds for a workflow and its workers. The delegate tool never offers these fields. */
+export interface WorkflowFields {
+	/** Follow this ready-made workflow instead of a model. */
+	workflow?: { name: WorkflowName; args: WorkflowArgs };
+	/** JSON schema of the data a worker must return with its result. */
+	output?: object;
+}
+
+export type Assignment = Static<typeof assignmentSchema> & WorkflowFields;
 
 export const questionSchema = Type.Object({
 	question: Type.String({ pattern: "\\S", description: "Decision needed, with evidence and impact." }),
@@ -154,6 +163,8 @@ export interface AgentResult {
 	/** Choices the child made inside its contract, for the parent to audit without being asked. */
 	decisions: string[];
 	findings: string[];
+	/** Data a workflow asked for. The saved report keeps it, the journal does not. */
+	data?: unknown;
 }
 
 export interface Check {
@@ -230,6 +241,10 @@ export type Run = Readonly<{
 	integrated?: string;
 	/** Explicit parent decision. Unreviewed and conflicting candidates are separate. */
 	rejection?: string;
+	/** A workflow kept another attempt or only learned from this one. That is no judgment of the work. */
+	unused?: boolean;
+	/** What a workflow is doing now. */
+	step?: string;
 	/** The parent already collected this result and need not be woken again. */
 	delivered?: boolean;
 }>;
@@ -328,8 +343,10 @@ export function patchDisposition({
 	integrated,
 	rejection,
 	pending,
-}: Pick<Run, "integrated" | "rejection" | "pending">) {
+	unused,
+}: Pick<Run, "integrated" | "rejection" | "pending" | "unused">) {
 	if (integrated) return "accepted";
+	if (unused) return "unused";
 	if (rejection) return "rejected";
 	if (pending) return "pending";
 	return "unreviewed";

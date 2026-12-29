@@ -5,6 +5,7 @@ import { impact } from "./impact.ts";
 import { isReview } from "./measurements.ts";
 import type { SessionState } from "./state.ts";
 import { blockers, decisionRefs, workVersion } from "./work.ts";
+import { workflowRuns } from "./workflows/spend.ts";
 
 export type RunSummary = ReturnType<typeof summarizeRun>;
 
@@ -13,6 +14,8 @@ export function brief(text: string, limit = 600) {
 }
 
 export function needsAttention(result: RunSummary) {
+	// A workflow already dealt with the attempts it did not keep.
+	if (result.unused) return false;
 	return (
 		result.status !== "completed" ||
 		result.verification?.passed === false ||
@@ -112,6 +115,8 @@ export function summarizeRun(state: SessionState, run: Run) {
 		integrated: run.integrated,
 		pending: run.pending,
 		rejection: run.rejection && brief(run.rejection, 240),
+		unused: run.unused,
+		workflow: run.assignment.workflow && workflowView(state, run),
 		reassigns: run.assignment.reassigns,
 		verification: run.check && {
 			passed: run.check.passed,
@@ -121,6 +126,18 @@ export function summarizeRun(state: SessionState, run: Run) {
 		stale: state.staleInputs(currentInputs(run)),
 		tokens: run.tokens,
 		cost: run.cost,
+	};
+}
+
+/** A workflow uses no model itself, so report what its workers cost. */
+function workflowView(state: SessionState, run: Run) {
+	const workers = workflowRuns(state, run.id).slice(1);
+	return {
+		step: run.step,
+		workers: workers.length,
+		active: workers.filter((worker) => !worker.result).length,
+		tokens: workers.reduce((total, worker) => total + worker.tokens, 0),
+		cost: workers.reduce((total, worker) => total + worker.cost, 0),
 	};
 }
 

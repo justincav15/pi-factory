@@ -196,7 +196,7 @@ function listAgents(state: SessionState) {
 	const lines: string[] = [];
 	function walk(parent: string, padding: string) {
 		for (const run of state.children(parent)) {
-			const status = run.rejection ? "rejected" : runStatus(run);
+			const status = run.unused ? "unused" : run.rejection ? "rejected" : runStatus(run);
 			const cost = run.cost.toFixed(4);
 			lines.push(
 				`${padding}${run.id} ${run.assignment.profile} ${status} ${Math.round(((run.ended ?? Date.now()) - run.started) / 1000)}s ${run.tokens} tokens $${cost} ${brief(run.assignment.objective, 60)}`,

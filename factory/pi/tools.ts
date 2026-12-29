@@ -8,9 +8,10 @@ import type { Factory } from "../core/factory.ts";
 import { allowedJobActions } from "../core/permissions.ts";
 import { inspect, loadView, resultView } from "../core/views.ts";
 import { workSchema } from "../core/work.ts";
-import { delivery, toolOutput } from "./context.ts";
+import { canStartWorkflows, delivery, toolOutput } from "./context.ts";
 import { jobTool } from "./job-tool.ts";
 import { prompt } from "./prompts.ts";
+import { workflowTool } from "./workflow-tool.ts";
 import { workspaceTools } from "./workspace-tools.ts";
 
 type GetFactory = () => Factory;
@@ -25,6 +26,7 @@ export function buildTools(getFactory: GetFactory, actor: string, profile: Agent
 	tools.push(inspectTool(getFactory, actor), askTool(getFactory, actor));
 	if (profile.capabilities.includes("delegate")) {
 		tools.push(...delegationTools(getFactory, actor));
+		if (canStartWorkflows(profile)) tools.push(workflowTool(getFactory, actor));
 		if (actor === LEAD)
 			tools.push(
 				defineTool({

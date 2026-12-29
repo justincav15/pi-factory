@@ -27,6 +27,7 @@ import { ChildSlots } from "./scheduling.ts";
 import type { SessionState } from "./state.ts";
 import { brief, type RunSummary, summarizeRun } from "./views.ts";
 import { obsoleteEdit, WorkCoordinator, workVersion } from "./work.ts";
+import { runWorkflow } from "./workflow.ts";
 
 export interface RunControl {
 	signal: AbortSignal;
@@ -367,7 +368,10 @@ export class Factory {
 					`Skipped before execution. ${obsolete}. Inspect ${run.work} and reassign if needed.`,
 				);
 			} else {
-				result = await this.host.execute(this, this.state.run(run.id), control);
+				const current = this.state.run(run.id);
+				result = run.assignment.workflow
+					? await runWorkflow(this, current, control)
+					: await this.host.execute(this, current, control);
 				control.signal.throwIfAborted();
 				this.liveTask(run.id).finishing = true;
 				if (result.status === "completed") candidate = await captureCandidate(this, run);
@@ -409,12 +413,18 @@ export class Factory {
 				summary: result.summary,
 				inputs: currentInputs(this.state.run(run.id)),
 			});
-			return { ...result, summary: brief(result.summary, 1200), artifacts: [...owned, report] };
+			const { data: _, ...recorded } = result;
+			return { ...recorded, summary: brief(result.summary, 1200), artifacts: [...owned, report] };
 		} catch (error) {
 			// Retain the worktree and earlier evidence. A missing report must not look like success.
 			const failure = agentResult("failed", `Could not save report: ${error}`);
 			return { ...failure, artifacts: owned };
 		}
+	}
+
+	/** Resolves once an assignment has recorded its result and given up its slot. */
+	ended(id: string): Promise<void> {
+		return this.tasks.get(id)?.done ?? Promise.resolve();
 	}
 
 	/**

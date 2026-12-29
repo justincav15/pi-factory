@@ -55,7 +55,7 @@ export function childRunner(
 			const key = await registry.getApiKeyForProvider(model.provider);
 			if (key) await runtime.setRuntimeApiKey(model.provider, key);
 		}
-		const submission = resultTool();
+		const submission = resultTool(run.assignment.output);
 		const customTools = [...buildTools(() => factory, run.id, run.profile), submission.tool];
 		const research = researchTool(factory, run, trusted);
 		if (research) customTools.push(research);

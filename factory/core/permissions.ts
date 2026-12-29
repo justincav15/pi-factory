@@ -83,13 +83,32 @@ export function mayCall(parent: AgentProfile | undefined, name: string, profile:
 	);
 }
 
+/**
+ * Workflow code acts for the lead that started it: same team, same callable roles.
+ * It has no model and no tools of its own, and without the workflow capability it cannot start another workflow.
+ */
+function workflowProfile(profiles: Profiles, starter?: AgentProfile): AgentProfile {
+	return {
+		model: "factory/workflow",
+		thinking: "off",
+		instructions: "",
+		tools: [],
+		capabilities: ["delegate", "edit", "verify"],
+		...(starter?.team && { team: starter.team }),
+		alsoCalls: Object.keys(profiles).filter((name) => mayCall(starter, name, profiles[name])),
+	};
+}
+
 /** Read-only assignments lose all write and shell capabilities, even for a lead profile. Writable ones lose research. */
-export function resolveProfile(profiles: Profiles, assignment: Assignment) {
+export function resolveProfile(profiles: Profiles, assignment: Assignment, starter?: AgentProfile) {
 	if (assignment.profile === LEAD) throw new Error("The lead profile is reserved for the root.");
 	if ("model" in assignment || "thinking" in assignment)
 		throw new Error("Choose a configured child profile. Assignment model and thinking overrides are unavailable.");
-	if (!Object.hasOwn(profiles, assignment.profile)) throw new Error(`Unknown profile ${assignment.profile}.`);
-	const profile = structuredClone(profiles[assignment.profile]);
+	if (!assignment.workflow && !Object.hasOwn(profiles, assignment.profile))
+		throw new Error(`Unknown profile ${assignment.profile}.`);
+	const profile = assignment.workflow
+		? workflowProfile(profiles, starter)
+		: structuredClone(profiles[assignment.profile]);
 	const workspace = assignment.workspace ?? (profile.capabilities.includes("edit") ? "edit" : "read");
 	if (workspace === "edit" && !profile.capabilities.includes("edit")) throw new Error("Profile cannot edit.");
 	// External research is for read-only assignments, so it never mixes with a writable worktree.

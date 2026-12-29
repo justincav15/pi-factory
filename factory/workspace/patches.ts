@@ -64,15 +64,16 @@ export async function applyIntegration(cwd: string, patch: string | Buffer, { be
 		throw new Error("Integration needs manual reconciliation. The worktree and candidate were retained.");
 }
 
+/** Whether a path looks like a test, a check script or their settings. */
+export function isCheckFile(path: string) {
+	return /(^|\/)(__tests__|tests?|specs?|\.github\/workflows|ci)\/|(^|\/)(check|verify|test|lint|pytest|vitest|jest)([.-]|$)|[._-](test|spec)\.|(^|\/)test_/i.test(
+		path,
+	);
+}
+
 /** Advisory only. A removed assertion or changed runner deserves inspection, even when the suite passes. */
 export async function checkChanges(cwd: string, base: string, tree: string, paths: string[]) {
-	const checks = new Set(
-		paths.filter((path) =>
-			/(^|\/)(__tests__|tests?|specs?|\.github\/workflows|ci)\/|(^|\/)(check|verify|test|lint|pytest|vitest|jest)([.-]|$)|[._-](test|spec)\.|(^|\/)test_/i.test(
-				path,
-			),
-		),
-	);
+	const checks = new Set(paths.filter(isCheckFile));
 	if (!checks.size) return;
 	const stats = await gitBytes(cwd, [
 		"diff",

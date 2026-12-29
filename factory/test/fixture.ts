@@ -15,7 +15,9 @@ import { git } from "../workspace/git.ts";
 export async function fixture(
 	t: TestContext,
 	shared: string[] = [],
-	options: Pick<FactoryConfig, "maxConcurrentChildren" | "requiredChecks"> & { live?: boolean } = {},
+	options: Pick<FactoryConfig, "maxConcurrentChildren" | "requiredChecks" | "workflowLimits"> & {
+		live?: boolean;
+	} = {},
 ) {
 	const dir = mkdtempSync(join(tmpdir(), "factory-test-"));
 	const cwd = join(dir, "repo");
