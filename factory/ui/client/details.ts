@@ -25,6 +25,7 @@ import {
 	title,
 	type Work,
 } from "./common.ts";
+import { undelivered } from "./workstreams.ts";
 
 type Job = Snapshot["jobs"][number];
 
@@ -282,7 +283,8 @@ function taskView(s: Snapshot, w: Work) {
 	const waiting = w.blocked.map((id) => id.split(":")[0]).filter((id) => s.work.some((v) => v.id === id));
 	const asked = decisions.filter((d) => open.includes(d));
 	const group = [w.workstream ?? "No workstream", w.priority !== "normal" && `${title(w.priority)} priority`];
-	return h`${heading(group.filter(Boolean).join(" · "), w.phase, w.objective)}
+	const phase = (w.status === "done" && job && undelivered(job)?.stage) || w.phase;
+	return h`${heading(group.filter(Boolean).join(" · "), phase, w.objective)}
 	${w.schedulingNote && h`<p>${w.schedulingNote}</p>`}
 	${asked.length > 0 && alert("Waiting for your decision", asked.map(decisionLink))}
 	${waiting.length > 0 && alert("Waiting on", waiting.map(link), "")}
@@ -313,7 +315,8 @@ function branchView(s: Snapshot, j: Job) {
 	const running = operations.filter((o) => !o.ended);
 	const row = (o: (typeof operations)[number]) =>
 		h`<div class="row op">${title(o.action)} ${status(o.status)}<div class="spacer"></div>${!o.ended && action("cancel", "Cancel", "stop", o.id, "quiet")}</div>`;
-	return h`${heading(h`${icon("branch", 16)} <code>${j.branch}</code>`, j.commit ? "done" : "open", j.objective)}
+	const phase = undelivered(j)?.stage ?? (j.commit ? "done" : "open");
+	return h`${heading(h`${icon("branch", 16)} <code>${j.branch}</code>`, phase, j.objective)}
 	${running.map(row)}
 	${inputAlerts(s, runs)}
 	${checked(

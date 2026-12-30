@@ -75,10 +75,16 @@ test("anything that needs a look stays in view", async (t) => {
 	assert.match(show({ status: "failed", summary: "No access." }), /Why it failed<\/h3><p class="prose">No access\./);
 
 	const base = { repository: "team/app", base: "main", mode: "pr", title: "Greet", number: 7, updated: 0 } as const;
-	for (const stage of ["blocked", "open"] as const) {
+	for (const [stage, status] of [
+		["blocked", "Blocked"],
+		["checking", "Checking"],
+		["open", "Done"],
+	] as const) {
 		const delivered = { ...job, commit: "abc", delivery: { ...base, stage, note: "A review is missing." } };
+		const finished = [{ ...work, status: "done" as const, phase: "done" }];
 		for (const id of [job.id, work.id]) {
-			const html = visible(inspector({ ...data, jobs: [delivered] }, id).value);
+			const html = visible(inspector({ ...data, jobs: [delivered], work: finished }, id).value);
+			assert.match(html, new RegExp(`class="status \\w+"><i></i>${status}<`));
 			assert.match(html, /pull\/7"[\s\S]*PR #7[\s\S]*A review is missing\./);
 			assert.equal(html.includes("alert red"), stage === "blocked");
 		}

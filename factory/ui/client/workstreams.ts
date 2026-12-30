@@ -40,12 +40,17 @@ function dependencies(s: Snapshot) {
 			.map((op) => op.job),
 	);
 	const deliveries = new Map<string, NonNullable<Job["delivery"]>>();
-	for (const { id, commit, delivery } of s.jobs) {
-		if (!commit || !delivery || delivery.stage === "merged") continue;
-		if (delivery.mode === "pr" && delivery.stage === "open") continue;
-		deliveries.set(id, delivery);
+	for (const job of s.jobs) {
+		const delivery = undelivered(job);
+		if (delivery) deliveries.set(job.id, delivery);
 	}
 	return { decisions, checking, deliveries };
+}
+
+/** Committed work that is still on its way or stuck. A pull request left for the user to merge has arrived. */
+export function undelivered({ commit, delivery }: Job) {
+	if (!commit || !delivery || delivery.stage === "merged") return;
+	return delivery.mode === "pr" && delivery.stage === "open" ? undefined : delivery;
 }
 
 export function laneFor(s: Snapshot, w: Work, runs: Run[], index = dependencies(s)): Lane {

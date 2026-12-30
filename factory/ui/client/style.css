@@ -70,7 +70,7 @@ small{display:block}
 .connection.offline{color:var(--amber)}
 .dot,.status i{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;flex:none}
 .status{color:var(--muted);font-size:12px;font-weight:400}
-.running,.coordinating,.open,.working{color:#8baeff}
+.running,.coordinating,.open,.working,.checking,.pending,.pushed{color:#8baeff}
 .waiting,.blocked,.deferred,.queued{color:var(--amber)}
 .failed,.interrupted,.cancelled,.stopped{color:var(--red)}
 .ready,.completed,.done,.kept{color:var(--green)}
