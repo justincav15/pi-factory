@@ -19,10 +19,10 @@ import type { SessionState } from "./state.ts";
 const text = Type.String({ pattern: "\\S" });
 export const grouping = {
 	workstream: Type.Optional(
-		Type.String({ pattern: "\\S", maxLength: 90, description: "Short shared outcome name across tasks and jobs." }),
+		Type.String({ pattern: "\\S", maxLength: 90, description: "Short name that related tasks share." }),
 	),
 	schedulingNote: Type.Optional(
-		Type.String({ pattern: "\\S", maxLength: 320, description: "Why now, in parallel, or after a dependency." }),
+		Type.String({ pattern: "\\S", maxLength: 320, description: "Why now, in parallel, or after something else." }),
 	),
 };
 export const workSchema = Type.Object(
@@ -30,13 +30,11 @@ export const workSchema = Type.Object(
 		action: Type.Enum(["create", "update", "defer", "resume", "cancel", "complete"] as const, { type: "string" }),
 		...grouping,
 		id: Type.Optional(text),
-		request: Type.Optional(
-			Type.String({ pattern: "\\S", description: "Original request on create, additional requirements on update." }),
-		),
+		request: Type.Optional(Type.String({ pattern: "\\S" })),
 		jobId: Type.Optional(text),
 		priority: Type.Optional(Type.Enum(["low", "normal", "urgent"] as const, { type: "string" })),
-		after: Type.Optional(Type.Array(text, { description: "Replace dependencies with these work IDs." })),
-		evidence: Type.Optional(Type.String({ pattern: "\\S", description: "Artifact reference, for unbound work." })),
+		after: Type.Optional(Type.Array(text, { description: "All tasks it waits for." })),
+		evidence: Type.Optional(text),
 	},
 	{ additionalProperties: false },
 );

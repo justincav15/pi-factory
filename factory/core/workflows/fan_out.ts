@@ -10,7 +10,7 @@ interface Piece {
 }
 
 export const fan_out = {
-	help: "Many different pieces of work. One worker per item, then one merged patch with a combined check, or one combined report.",
+	help: "Many different pieces. One agent per item, then one merged patch with a combined check, or one combined report.",
 	required: ["items"],
 	optional: ["task", "check", "role", "workspace", "scope", "inputs"],
 	roles: ["worker"],

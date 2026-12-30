@@ -41,7 +41,7 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 		const step: FauxResponseFactory = (ctx) => {
 			const last = ctx.messages.at(-1);
 			const value = text(last);
-			if (hasMessage(ctx, '"assignment":', "Write sample")) {
+			if (hasMessage(ctx, "# Assignment", "Write sample")) {
 				if (last?.role === "toolResult")
 					return call("submit_result", { status: "completed", summary: "Sample ready" });
 				return call("write", { path: "sample.txt", content: "coordinated\n" });
@@ -84,7 +84,7 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 		const step: FauxResponseFactory = (ctx) => {
 			const last = ctx.messages.at(-1);
 			const value = text(last);
-			if (hasMessage(ctx, '"assignment":', "Palette scout")) {
+			if (hasMessage(ctx, "# Assignment", "Palette scout")) {
 				// A steering message can follow the tool result before the next turn.
 				const reply = ctx.messages.findLast((m) => m.role === "toolResult" && m.toolName === "ask");
 				if (reply) return call("submit_result", { status: "completed", summary: `Applied ${text(reply)}` });
@@ -137,7 +137,7 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 	} else if (mode === "delegate") {
 		// The parent and its scout can request their next responses in either order.
 		const reply: FauxResponseFactory = (ctx) =>
-			hasMessage(ctx, '"assignment":', "Confirm the smoke test")
+			hasMessage(ctx, "# Assignment", "Confirm the smoke test")
 				? call("submit_result", { status: "completed", summary: "scout finished" })
 				: fauxAssistantMessage("Waiting.");
 		faux.setResponses([
@@ -174,7 +174,7 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 					: [],
 			);
 			const result = text(ctx.messages.findLast((message) => message.role === "toolResult"));
-			if (hasMessage(ctx, '"assignment":', "Choose a palette"))
+			if (hasMessage(ctx, "# Assignment", "Choose a palette"))
 				return calls.includes("ask")
 					? call("submit_result", { status: "completed", summary: `Used ${result}` })
 					: call("ask", { question: "Blue or green palette?", options: ["blue", "green"] });

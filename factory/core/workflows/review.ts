@@ -1,6 +1,6 @@
 // Attack a patch or plan from several sides, then make each concern survive a second look.
 import { type Static, Type } from "typebox";
-import { count, inconclusive, tail, verdict } from "./common.ts";
+import { count, inconclusive, printed, verdict } from "./common.ts";
 import type { Workflow } from "./define.ts";
 
 const maxChecked = 12;
@@ -12,7 +12,7 @@ const concern = Type.Object({
 });
 const concerns = Type.Object({ concerns: Type.Array(concern) });
 const patchAngles = [
-	"Find behavior it gets wrong. Prove each case with a command that fails in your copy. You can add a test there through the shell.",
+	"Find behavior it gets wrong. Prove each case with a command that fails in your copy, adding a test there if you need one.",
 	"Compare it with AGENTS.md, the original requirements and nearby code. Cite the exact rule each time.",
 	"Compare the tests before and after. Look for removed, skipped or weakened checks, and changed behavior that no test covers.",
 ];
@@ -23,7 +23,7 @@ const planAngles = [
 ];
 
 export const review = {
-	help: "A patch or plan is risky. Workers try to break it, check project rules and look for weakened tests, then others try to disprove each concern. Failures the harness recorded are listed apart from unproven concerns. task adds one more thing to look for.",
+	help: "A risky patch or plan. Agents try to break it, compare it with project rules and look for weakened tests, then others try to disprove each concern. task adds something to look for.",
 	required: ["target"],
 	optional: ["task", "role", "inputs"],
 	// The hybrid preset adds a cheaper reviewer for routine checks. The lead can still name the stronger one.
@@ -56,18 +56,21 @@ export const review = {
 		const proven: string[] = [];
 		const unproven: string[] = [];
 		const dropped: string[] = [];
-		await flow.parallel(queue.slice(0, maxChecked), async ({ title, where, why, command, by }) => {
+		await flow.parallel(queue.slice(0, maxChecked), async ({ title, where, why, command, by }, i) => {
 			const run = command ? await flow.check(command, by.id) : undefined;
 			const failure = run && !run.passed && !inconclusive(run) ? run : undefined;
 			const second = await flow.agent({
 				role,
-				objective: `Try to disprove this concern about ${target}.\n${title} (${where}). ${why}`,
+				objective: `Try to disprove concern ${i + 1} about ${target}.`,
 				constraints: failure
 					? [
-							`The harness saw this fail: ${command}\n${tail(failure.output)}`,
-							"Decide whether that failure breaks a real requirement or only a wrong expectation.",
+							"The harness ran the command that should prove it, and saw it fail. Decide whether that breaks a real requirement or only a wrong expectation.",
 						]
 					: [],
+				evidence: [
+					{ label: "The concern", text: `${title} (${where}). ${why}` },
+					...(failure && command ? [printed(command, failure.output, 1500)] : []),
+				],
 				output: verdict,
 			});
 			const label = `${title} (${where}).`;

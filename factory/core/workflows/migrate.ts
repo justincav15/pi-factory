@@ -2,7 +2,7 @@
 import { type Static, Type } from "typebox";
 import { brief } from "../views.ts";
 import type { WorkflowRun } from "../workflow.ts";
-import { checkCombined, count, judged, lesson, tail } from "./common.ts";
+import { checkCombined, count, judged, lesson, numbered, tail } from "./common.ts";
 import type { Workflow } from "./define.ts";
 
 const firstBatch = 3;
@@ -43,7 +43,7 @@ export function combinePlaces(places: Place[]) {
 }
 
 export const migrate = {
-	help: "The same change in many places. Finds them, or takes items with a scope each. Does one tricky case and asks you to approve it, then rolls out in small checked batches. Inspect that patch before you answer Approve, Stop, or what to change.",
+	help: "The same change in many places. Finds them, or takes items with a scope each. Asks you to approve one example, then rolls out in small checked batches.",
 	required: ["task", "check"],
 	optional: ["items", "role", "scope", "inputs"],
 	roles: ["worker"],
@@ -89,11 +89,11 @@ export const migrate = {
 					scope: place.files,
 					inputs: [patch],
 					constraints: [
-						...(place.note ? [place.note] : []),
-						"Follow the approved example patch in your inputs.",
+						`The lead approved ${patch} as the example. Follow it.`,
 						...guidance,
 						"If this place does not fit the example, do not guess. Submit failed and say what differs.",
 					],
+					evidence: noted(place),
 				}),
 			}));
 			for (const { place, result } of results) {
@@ -129,6 +129,11 @@ function notCovered({ name, files }: Place, reason?: string) {
 	return [`Not covered: ${name}.`, reason, `Files: ${files.join(", ")}`].filter(Boolean).join(" ");
 }
 
+/** A search described this place. The worker checks it against the code. */
+function noted({ note }: Place) {
+	return note ? [{ label: "What the search noted here", text: note }] : [];
+}
+
 async function findPlaces(flow: WorkflowRun, task: string) {
 	flow.step("Finding every place");
 	const { scope } = flow.run.assignment;
@@ -158,6 +163,7 @@ interface ExampleRequest {
 /** One wrong assumption would spread to every place, so the lead sees the example before anything copies it. */
 async function proveExample(flow: WorkflowRun, { task, check, role, first, others }: ExampleRequest) {
 	const guidance: string[] = [];
+	const failures: string[] = [];
 	let stopped = "";
 	for (let tries = 0; tries < maxExamples; tries++) {
 		flow.step(`Doing ${first.name} as the example`);
@@ -167,16 +173,16 @@ async function proveExample(flow: WorkflowRun, { task, check, role, first, other
 			scope: first.files,
 			constraints: [
 				...judged(check),
-				...(first.note ? [first.note] : []),
-				"Do only this place. Other workers will copy your patch as the example.",
+				"Do only this place. Other agents will copy your patch as the example.",
 				...guidance,
 			],
+			evidence: [...noted(first), ...numbered("Problem with an earlier example", failures)],
 		});
 		const problem = await flow.problem(attempt, check);
 		if (problem) {
 			const reason = lesson(attempt, problem);
 			stopped = `No example passed the check. ${reason}`;
-			guidance.push(`An earlier example had this problem:\n${reason}`);
+			failures.push(reason);
 			await flow.discard(attempt.id, problem);
 			continue;
 		}

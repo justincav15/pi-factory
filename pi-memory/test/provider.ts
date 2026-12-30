@@ -31,7 +31,7 @@ export default function provider(pi: ExtensionAPI) {
 	} else if (process.env.SCENARIO === "child") {
 		function answer(ctx: TranscriptContext) {
 			const text = JSON.stringify(ctx.messages);
-			if (text.includes('assignment\\":')) {
+			if (text.includes("# Assignment\\n")) {
 				const scoped =
 					getCurrentSystemPrompt(ctx.messages)?.includes("lilac-moon") &&
 					!text.includes("alpine-snow") &&

@@ -12,7 +12,18 @@ const modules = {
 	},
 	shared: {
 		path: "../prompts/shared.md",
-		keys: ["effort", "workflows", "setbacks", "team", "research", "assignments", "results", "review", "revise"],
+		keys: [
+			"effort",
+			"workflows",
+			"setbacks",
+			"team",
+			"research",
+			"assignments",
+			"results",
+			"review",
+			"revise",
+			"git",
+		],
 	},
 	followups: {
 		path: "../prompts/followups.md",
@@ -25,6 +36,7 @@ const modules = {
 			"out-of-scope",
 			"no-answer",
 			"compaction",
+			"resume",
 		],
 	},
 } as const;

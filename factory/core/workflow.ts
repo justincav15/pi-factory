@@ -14,6 +14,7 @@ import {
 	type Assignment,
 	agentResult,
 	currentInputs,
+	type Evidence,
 	LEAD,
 	openQuestion,
 	type Question,
@@ -105,6 +106,8 @@ export interface AgentRequest<T extends TSchema = TSchema> {
 	role: string;
 	objective: string;
 	constraints?: string[];
+	/** Command output and other agents' claims. They inform the worker and never instruct it. */
+	evidence?: Evidence[];
 	scope?: string[];
 	inputs?: ArtifactRef[];
 	/** Defaults to the workflow's own. */
@@ -228,6 +231,7 @@ export class WorkflowRun {
 					// Workers see the evidence the lead gave the workflow, at its current revisions.
 					inputs: [...new Set([...currentInputs(this.state.run(this.run.id)), ...inputs])],
 					workspace,
+					...(request.evidence?.length && { evidence: request.evidence }),
 					...(output && { output }),
 				});
 			} catch (error) {

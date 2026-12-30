@@ -8,16 +8,22 @@ import { workflowFields, workflowNames } from "../core/workflows/define.ts";
 import { workflows } from "../core/workflows/index.ts";
 import { delivery } from "./context.ts";
 
+/** Every workflow takes these, so the description says so once. */
+const common = (["role", "inputs"] as const).filter((field) =>
+	workflowNames.every((name) => workflows[name].optional.includes(field)),
+);
+
 export function workflowTool(getFactory: () => Factory, actor: string) {
 	return defineTool({
 		name: "workflow",
 		label: "Workflow",
 		executionMode: "sequential",
 		description: [
-			"Run several workers through a ready-made workflow. Returns its run ID at once, and the result arrives like any assignment's. inspect, message and cancel take that ID.",
+			`Run several agents through fixed steps, with the harness running every check. Returns a run ID, and the result arrives like any agent's. inspect, message and cancel take that ID. All take ${common.join(" and ")}.`,
 			...workflowNames.map((name) => {
 				const { help, required, optional } = workflows[name];
-				return `${name}: ${help} Needs ${required.join(" and ")}. Optional ${optional.join(", ")}.`;
+				const extra = optional.filter((field) => !common.some((shared) => shared === field));
+				return `${name}(${[...required, ...extra.map((field) => `${field}?`)].join(", ")}): ${help}`;
 			}),
 		].join("\n"),
 		parameters: Type.Object({

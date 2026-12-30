@@ -26,7 +26,7 @@ function place(where: string) {
 }
 
 export const sweep = {
-	help: "Every case of something must be found. Workers search in rounds until two find nothing new, and others try to disprove each case.",
+	help: "Every case of something must be found. Searches until two rounds find nothing new, and double-checks each case.",
 	required: ["task"],
 	optional: ["role", "scope", "inputs"],
 	roles: ["scout"],
@@ -63,8 +63,8 @@ export const sweep = {
 			await flow.parallel(fresh, async ({ where, what, why }) => {
 				const second = await flow.agent({
 					role,
-					objective: `Try to disprove this finding.\n${where}: ${what}. ${why}`,
-					constraints: [`It should be a case of: ${task}`],
+					objective: `Try to disprove the finding at ${place(where)}.\n\nIt should be a case of: ${task}`,
+					evidence: [{ label: "The finding", text: `${where}: ${what}. ${why}` }],
 					output: verdict,
 				});
 				const text = `${where}: ${what}`;

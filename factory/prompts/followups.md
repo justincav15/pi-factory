@@ -26,3 +26,8 @@ No answer from the user. Decide within the original requirements and report the 
 ## compaction
 Older messages were compacted. This is the current state. Use inspect for anything you need in full.
 {state}
+
+## resume
+Older messages were compacted. Continue this assignment.{agents}
+
+{assignment}

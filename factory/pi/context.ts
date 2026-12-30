@@ -7,10 +7,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import type { AgentProfile, Profiles } from "../core/config.ts";
-import { type AgentResult, agentResult, currentInputs, LEAD, type Run } from "../core/contracts.ts";
+import { type AgentResult, agentResult, LEAD, type Run } from "../core/contracts.ts";
 import { allowedJobActions, mayCall, mayStartWorkflows } from "../core/permissions.ts";
-import type { SessionState } from "../core/state.ts";
-import { brief } from "../core/views.ts";
 import { prompt } from "./prompts.ts";
 
 type Part = string | false | undefined;
@@ -69,7 +67,7 @@ export function leadPrompt(profiles: Profiles, live = false, sources: string[] =
 		live && prompt("lead", "requests"),
 		...delegation(profiles, lead, sources, live ? prompt("lead", "results") : prompt("shared", "results"), true),
 		live && prompt("lead", "asking"),
-		finishes && prompt("lead", live ? "deliver" : "finish"),
+		finishes && (live ? prompt("lead", "deliver") : join([prompt("lead", "finish"), prompt("shared", "git")], " ")),
 		prompt("lead", "limits"),
 	]);
 }
@@ -138,52 +136,11 @@ export function roleInstructions(
 	return join([
 		prompt("child", "intro", { profile, instructions: role.instructions }),
 		...delegation(profiles, role, sources, prompt("shared", "results")),
-		prompt("child", workspace),
+		join([prompt("child", workspace), workspace !== "read" && prompt("shared", "git")], " "),
 		prompt("child", "deciding"),
 		prompt("child", "evidence"),
 		prompt("child", "result"),
 	]);
-}
-
-/** Keep the shared introduction and show the worker where its own part starts in a long plan. */
-function planExcerpt(text: string, limit: number, run: Run) {
-	if (text.length <= limit || limit < 240) return text.slice(0, limit);
-	const anchors = [...(run.assignment.scope ?? []), ...(run.assignment.references ?? [])]
-		.map((s) => s.trim())
-		.filter((s) => s.length >= 3);
-	const index = anchors.map((s) => text.indexOf(s)).find((i) => i >= limit);
-	if (index === undefined) return text.slice(0, limit);
-	const intro = Math.floor(limit / 3);
-	const start = Math.max(intro, index - Math.min(120, Math.floor(limit / 6)));
-	const gap = `\n[… offset ${start}]\n`;
-	return text.slice(0, intro) + gap + text.slice(start, start + limit - intro - gap.length);
-}
-
-/** One preview allowance per child. Keep every exact reference retrievable, even when the preview runs out. */
-export function assignmentPrompt(state: SessionState, run: Run) {
-	const pins = currentInputs(run);
-	const priority = (kind: string) => (kind === "plan" ? 0 : kind === "requirements" ? 1 : 2);
-	const artifacts = pins
-		.map((id) => ({ id, artifact: state.artifactFor(run.id, id) }))
-		.sort((a, b) => priority(a.artifact.kind) - priority(b.artifact.kind));
-	let remaining = 4500;
-	const inputs = artifacts.map(({ id, artifact: { kind, title, summary } }, index) => {
-		const allowance = Math.floor(remaining / (artifacts.length - index));
-		const text = allowance ? state.readArtifact(id) : "";
-		const content = kind === "plan" ? planExcerpt(text, allowance, run) : text.slice(0, allowance);
-		remaining -= content.length;
-		return {
-			id,
-			kind,
-			title: brief(title, 120),
-			summary: brief(summary, 160),
-			content,
-			truncated: !allowance || content.length < text.length || undefined,
-		};
-	});
-	// submit_result already carries the requested format.
-	const { output: _, ...assignment } = run.assignment;
-	return JSON.stringify({ assignment: { ...assignment, inputs: pins }, inputs });
 }
 
 export interface ResultSubmission {
@@ -193,12 +150,15 @@ export interface ResultSubmission {
 }
 
 const resultSchema = Type.Object({
-	status: Type.Enum(["completed", "failed"] as const, { type: "string" }),
-	summary: Type.String({ pattern: "\\S" }),
-	decisions: Type.Optional(
-		Type.Array(Type.String(), { description: "Choices you made inside your contract, for your parent to audit." }),
+	status: Type.Enum(["completed", "failed"] as const, {
+		type: "string",
+		description: "completed only if the outcome was reached.",
+	}),
+	summary: Type.String({ pattern: "\\S", description: "The outcome, what proves it and what is left." }),
+	decisions: Type.Optional(Type.Array(Type.String(), { description: "Choices your lead should know about." })),
+	findings: Type.Optional(
+		Type.Array(Type.String(), { description: "Problems or facts your lead should act on, one each." }),
 	),
-	findings: Type.Optional(Type.Array(Type.String())),
 });
 
 /**
@@ -213,7 +173,8 @@ export function resultTool(output?: object): ResultSubmission {
 	const tool = defineTool({
 		name: "submit_result",
 		label: "Submit result",
-		description: "Finish the assignment after all work and checks. Call it alone.",
+		description:
+			"Hand your result to your lead and end the assignment. Call it by itself, after all work and checks.",
 		parameters: Type.Object({ ...resultSchema.properties, ...(output ? { data } : {}) }),
 		async execute(_id, params: Static<typeof resultSchema> & { data?: unknown }) {
 			if (output && params.status === "completed" && params.data === undefined)

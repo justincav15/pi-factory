@@ -2,7 +2,7 @@
 import { Type } from "typebox";
 import { isCheckFile } from "../../workspace/patches.ts";
 import type { Outcome, WorkflowRun } from "../workflow.ts";
-import { count, inconclusive, tail } from "./common.ts";
+import { count, inconclusive, numbered, tail } from "./common.ts";
 import type { Workflow } from "./define.ts";
 
 const maxRounds = 3;
@@ -19,7 +19,7 @@ const angles = [
 ];
 
 export const write_tests = {
-	help: "There is no reliable check yet. A worker writes tests, then others try to get wrong code past them. Returns a tests-only patch and the command to use as a check for race or repair.",
+	help: "No reliable check exists yet. Writes tests, then tries to get wrong code past them. Returns the tests as a patch, and a check for race or repair.",
 	required: ["task"],
 	optional: ["expect", "role", "scope", "inputs"],
 	roles: ["worker"],
@@ -38,9 +38,13 @@ export const write_tests = {
 					expect === "fail"
 						? "The behavior is not built yet. The tests must fail now, and only because it is missing."
 						: "The behavior exists. The tests must pass now.",
-					...(problems.length ? ["Improve any tests that are already in your workspace."] : []),
-					...problems.map((problem) => `An earlier version had this problem:\n${problem}`),
+					...(problems.length
+						? [
+								"Improve any tests that are already in your workspace. Earlier versions had the problems shown below.",
+							]
+						: []),
 				],
+				evidence: numbered("Problem", problems),
 				output: written,
 			});
 			const command = author.data?.command ?? "";
@@ -59,7 +63,7 @@ export const write_tests = {
 					constraints: [
 						`The tests run with: ${command}`,
 						angle,
-						"Leave the tests alone. Your change is thrown away. If you cannot do it, undo your edits and report wrong as false.",
+						"Leave the tests alone. Nothing you change will be used. If you cannot do it, undo your edits and report wrong as false.",
 					],
 					output: sabotage,
 				});
@@ -78,7 +82,7 @@ export const write_tests = {
 			const ran = tries.filter(({ ok }) => ok).length;
 			return {
 				ok: true,
-				summary: `Check: ${command}\nOn the current code it ${now}.${ran ? ` ${count(ran, "worker")} could not get wrong code past it.` : ""}`,
+				summary: `Check: ${command}\nOn the current code it ${now}.${ran ? ` ${count(ran, "agent")} could not get wrong code past it.` : ""} Accept this patch before you use the check.`,
 				findings: ran
 					? []
 					: ["Nobody finished trying wrong code against these tests, so their strength is unproven."],

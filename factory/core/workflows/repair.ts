@@ -1,5 +1,5 @@
 // Fix, rerun and repeat until a command passes or two rounds in a row get no closer.
-import { count, judged, lesson, tail } from "./common.ts";
+import { count, judged, lesson, numbered, printed, tail } from "./common.ts";
 import type { Workflow } from "./define.ts";
 
 const maxRounds = 8;
@@ -11,7 +11,7 @@ export function problemLines(output: string) {
 }
 
 export const repair = {
-	help: "A command keeps failing, such as type errors or a broken suite. Workers fix and rerun it until it passes or two rounds make no progress.",
+	help: "A command keeps failing, such as type errors or a broken suite. Agents fix and rerun it until it passes or stops improving.",
 	required: ["check"],
 	optional: ["task", "role", "scope", "inputs"],
 	roles: ["worker"],
@@ -31,10 +31,10 @@ export const repair = {
 				role,
 				objective: `${task ? `${task}\n\n` : ""}Get this command to pass: ${check}`,
 				constraints: [
-					...judged(check, latest.output),
+					...judged(check),
 					"Do not silence it with ignores, skips or deleted behavior. Fixing part of it is useful.",
-					...misses.map((miss) => `This did not help:\n${miss}`),
 				],
+				evidence: [printed(check, latest.output), ...numbered("Attempt that did not help", misses)],
 			});
 			let problem = await flow.problem(attempt);
 			if (!problem) {

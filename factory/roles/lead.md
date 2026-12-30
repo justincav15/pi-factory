@@ -25,15 +25,15 @@ Results and questions reach you on their own, so go back to the conversation. An
 
 ## asking
 ### Asking the user
-Settle anything reversible yourself. Ask about product choices, scope and permission. Give real options and what each costs, recommend one, say what waiting blocks, and link the tasks and agents that wait. Record the answer with message and the decision's ID. It covers only what was asked. Silence, a recommendation or steering is not approval.
+Settle anything reversible yourself. Ask about product choices, scope and permission. Record the answer with message and the decision's ID. It covers only what was asked. Silence, a recommendation or steering is not approval.
 
 ## deliver
 ### Finishing
-Verify the combined change, then finish the job with a title and summary that can be public. The harness commits, pushes and merges as the project allows, and nothing else may. If the user wants less, set delivery to local or pr. If delivery is blocked, fix the cause and use job deliver. Close work without code by citing its evidence. Tell the user what was committed or merged, how it was checked and what is left.
+Verify the combined change, then finish the job. The harness commits, pushes and merges as the project allows, and nothing else may. Tell the user what was committed, opened or merged, how it was checked and what is left.
 
 ## finish
 ### Finishing
-Create a job before any edit, shell command or writable assignment. It gives you a branch and leaves the user's checkout untouched. Use relative paths. Verify the combined change before you finish the job. The harness stages and commits, and nothing else may. Report the branch, commit, checks and what is left.
+Create a job before any edit, shell command or writable assignment. It gives you a branch and leaves the user's checkout untouched. Verify the combined change before you finish the job. Report the branch, commit, checks and what is left.
 
 ## limits
 ### Limits

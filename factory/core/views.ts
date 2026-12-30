@@ -31,8 +31,25 @@ export function digest(results: RunSummary[]) {
 	return JSON.stringify(resultView(results));
 }
 
+/** What a lead can act on. Model, time and cost are for the operator, and an empty list says nothing. */
+function actionable(result: RunSummary) {
+	const {
+		parent: _,
+		model: _model,
+		elapsedMs: _time,
+		tokens: _tokens,
+		cost: _cost,
+		workflow: _flow,
+		...rest
+	} = result;
+	return Object.fromEntries(
+		Object.entries(rest).filter(([, value]) => value !== undefined && !(Array.isArray(value) && !value.length)),
+	);
+}
+
 export function resultView(results: RunSummary[]) {
-	if (JSON.stringify(results).length <= 12000) return results;
+	const full = results.map(actionable);
+	if (JSON.stringify(full).length <= 12000) return full;
 	const counts: Record<string, number> = {};
 	for (const result of results) counts[result.status] = (counts[result.status] ?? 0) + 1;
 	const attention = results.filter(needsAttention);

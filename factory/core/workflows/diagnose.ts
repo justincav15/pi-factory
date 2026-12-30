@@ -1,6 +1,7 @@
 // Collect possible causes from different evidence, then test each one in its own copy.
 import { Type } from "typebox";
-import { count, tail } from "./common.ts";
+import type { Evidence } from "../contracts.ts";
+import { count, printed } from "./common.ts";
 import type { Workflow } from "./define.ts";
 
 const maxTested = 6;
@@ -24,26 +25,28 @@ const sources = [
 ];
 
 export const diagnose = {
-	help: "A bug has no known cause. Workers propose causes from different evidence, then others test each one in an isolated copy. Returns the causes that survive, without a patch. A check that fails now helps reproduce it.",
+	help: "A bug with no known cause. Agents propose causes from different evidence, then others test each one. Returns the causes that survive, without a patch. A check that fails now helps reproduce it.",
 	required: ["task"],
 	optional: ["check", "role", "inputs"],
 	roles: ["worker"],
 	workspace: "snapshot",
 	async run(flow, { task, check, role }) {
-		const symptom = [`The symptom: ${task}`];
+		const problem = `The problem: ${task}`;
+		const seen: Evidence[] = [];
 		const notes: string[] = [];
 		if (check) {
 			flow.step("Reproducing it");
 			const { passed, output } = await flow.check(check);
 			if (passed) notes.push(`${check} passed, so it does not reproduce the problem every time.`);
-			else symptom.push(`${check} fails with:\n${tail(output, 4000)}`);
+			else seen.push(printed(check, output, 4000));
 		}
 		flow.step("Collecting possible causes");
 		const ideas = await flow.parallel(sources, (source) =>
 			flow.agent({
 				role,
-				objective: `Propose the likeliest causes of a problem. ${source}`,
-				constraints: [...symptom, "Name causes, not fixes. Two or three with evidence beat a long list."],
+				objective: `Propose the likeliest causes of a problem. ${source}\n\n${problem}`,
+				constraints: ["Name causes, not fixes. Two or three with evidence beat a long list."],
+				evidence: seen,
 				output: causes,
 			}),
 		);
@@ -53,8 +56,8 @@ export const diagnose = {
 		if (list.length > 1) {
 			const merged = await flow.agent({
 				role,
-				objective: "Merge the duplicates in a list of possible causes. Keep every distinct one, likeliest first.",
-				constraints: [...symptom, `The list: ${JSON.stringify(list)}`],
+				objective: `Merge the duplicates in a list of possible causes. Keep every distinct one, likeliest first.\n\n${problem}`,
+				evidence: [{ label: "The list", text: JSON.stringify(list, null, 1) }],
 				output: causes,
 			});
 			if (merged.data?.causes.length) list = merged.data.causes;
@@ -64,15 +67,16 @@ export const diagnose = {
 		const confirmed: string[] = [];
 		const open: string[] = [];
 		const ruledOut: string[] = [];
-		await flow.parallel(list.slice(0, maxTested), async ({ cause, evidence, experiment }) => {
+		await flow.parallel(list.slice(0, maxTested), async ({ cause, evidence, experiment }, i) => {
 			const test = await flow.agent({
 				role,
-				objective: `Try to rule out this cause with an experiment: ${cause}`,
-				constraints: [
-					...symptom,
-					`Evidence so far: ${evidence}`,
-					`Suggested experiment: ${experiment}`,
-					"Confirm it only if removing the cause removes the symptom. Edit files through the shell. Your copy is thrown away.",
+				objective: `Try to rule out possible cause ${i + 1} with an experiment.\n\n${problem}`,
+				constraints: ["Confirm it only if removing the cause removes the problem."],
+				evidence: [
+					{ label: "The possible cause", text: cause },
+					{ label: "Evidence so far", text: evidence },
+					{ label: "Suggested experiment", text: experiment },
+					...seen,
 				],
 				output: trial,
 			});

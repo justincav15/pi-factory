@@ -1,5 +1,6 @@
 // Wording and small helpers that several workflows share.
 import { Type } from "typebox";
+import type { Evidence } from "../contracts.ts";
 import type { CheckOutcome } from "../jobs.ts";
 import { brief } from "../views.ts";
 import type { Outcome, WorkflowRun } from "../workflow.ts";
@@ -27,13 +28,20 @@ export function inTurn() {
 	};
 }
 
-/** What a worker needs to know when a command will judge its work, and what that command prints now. */
-export function judged(check: string, output?: string) {
+/** What a worker needs to know when a command will judge its work. */
+export function judged(check: string) {
 	return [
 		`The harness will judge your result with this command. Run it before you submit: ${check}`,
 		"Fix the cause. Leave tests, check settings and that command unchanged, and describe any test you would add.",
-		...(output === undefined ? [] : [`It prints:\n${tail(output, outputShown)}`]),
 	];
+}
+
+export function printed(command: string, output: string, limit = outputShown): Evidence {
+	return { label: `Output of ${command}`, text: tail(output, limit) || "(no output)" };
+}
+
+export function numbered(label: string, texts: readonly string[]): Evidence[] {
+	return texts.map((text, i) => ({ label: `${label} ${i + 1}`, text }));
 }
 
 /** What an attempt did and why it was not kept, for the next worker to learn from. */
@@ -51,7 +59,8 @@ export async function checkCombined(
 	const result = await flow.verify(check);
 	if (result.passed) return result;
 	flow.step("Repairing the combined work");
-	const fix = await flow.agent({ role, objective, constraints: judged(check, result.output) });
+	const evidence = [printed(check, result.output)];
+	const fix = await flow.agent({ role, objective, constraints: judged(check), evidence });
 	if ((await flow.problem(fix)) || (await flow.merge(fix.id))) return result;
 	return flow.verify(check);
 }

@@ -21,7 +21,8 @@ import { brief, digest } from "../core/views.ts";
 import type { FactoryObserver } from "../index.ts";
 import * as git from "../workspace/git.ts";
 import { outsideScope } from "../workspace/scope.ts";
-import { assignmentPrompt, childInstructions, projectMessages, type ResultSubmission, resultTool } from "./context.ts";
+import { assignmentPrompt } from "./brief.ts";
+import { childInstructions, projectMessages, type ResultSubmission, resultTool } from "./context.ts";
 import { prompt as text } from "./prompts.ts";
 import { researchTool } from "./research.ts";
 import { buildTools } from "./tools.ts";
@@ -266,7 +267,10 @@ async function resources(
 					api.sendMessage({
 						customType: "factory.assignment",
 						display: false,
-						content: `Resume the current assignment. Outstanding children ${JSON.stringify(children)}. ${assignmentPrompt(factory.state, current)}`,
+						content: text("followups", "resume", {
+							agents: children.length ? ` Agents you have not collected: ${children.join(", ")}.` : "",
+							assignment: assignmentPrompt(factory.state, current),
+						}),
 					});
 				});
 				api.on("context", (event) => ({ messages: projectMessages(event.messages) }));

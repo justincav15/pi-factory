@@ -1,7 +1,7 @@
 ## effort
 ### How much help to use
 Use the least that does the job well.
-- Read and answer yourself when a few files will do.
+- Read and answer yourself when a few files will do. Have an agent search wider.
 - Give one agent one outcome that can be checked. Run independent ones in parallel.
 - Hand a whole area to another lead when its decisions would take over your attention.
 - Get one fresh review when a mistake would be costly.
@@ -33,3 +33,6 @@ Read each patch before you accept it, and look closely at changed tests or check
 
 ## revise
 If an agent shows that the plan is wrong, revise it and tell the others it affects.
+
+## git
+Use relative paths. Leave staging, commits, pushes, pull requests and merges to the harness.

@@ -101,6 +101,8 @@ const stopped = (control: RunControl) =>
 		control.signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true });
 	});
 const summary = (run: Run) => run.result?.summary ?? "";
+/** Command output and other agents' claims, as the worker was shown them. */
+const shown = ({ assignment }: Run) => (assignment.evidence ?? []).map((e) => `${e.label}\n${e.text}`).join("\n\n");
 const findings = (run: Run) => run.result?.findings ?? [];
 const isFixed = "grep -qx fixed example.txt";
 const fixIt = { name: "race", task: "Fix the example", check: isFixed } as const;
@@ -158,7 +160,7 @@ for (const limit of [undefined, 1])
 test("race tries twice, shows the second round what failed and keeps every copy when nothing passes", async (t) => {
 	const lessons: string[] = [];
 	const s = await setup(t, (run) => {
-		lessons.push(run.assignment.constraints?.find((c) => c.startsWith("Earlier attempts")) ?? "");
+		lessons.push(shown(run));
 		if (lessons.length === 1) return { status: "failed", summary: "The fixture is missing." };
 		write(run.cwd, "example.txt", `broken ${lessons.length}\n`);
 		return undefined;
@@ -167,7 +169,7 @@ test("race tries twice, shows the second round what failed and keeps every copy 
 	assert.equal(run.result?.status, "failed");
 	assert.equal(run.candidate, undefined);
 	assert.deepEqual(
-		lessons.map((text) => text !== ""),
+		lessons.map((text) => text.includes("Failed attempt 1")),
 		[false, false, true, true],
 	);
 	assert.match(lessons[2], /Did: Fix the example\nFailed the check \(a-/);
@@ -294,9 +296,8 @@ test("write_tests strengthens tests until wrong code fails them, and returns onl
 	const weak = "grep -q f example.txt";
 	let sabotaged = 0;
 	const s = await setup(t, (run) => {
-		const { objective, constraints = [] } = run.assignment;
-		if (objective.startsWith("Write tests")) {
-			const second = constraints.some((c) => c.includes("Wrong code passes the tests"));
+		if (run.assignment.objective.startsWith("Write tests")) {
+			const second = shown(run).includes("Wrong code passes the tests");
 			write(run.cwd, "test/example.test.sh", second ? isFixed : weak);
 			return { data: { command: "sh test/example.test.sh" } };
 		}
@@ -311,7 +312,10 @@ test("write_tests strengthens tests until wrong code fails them, and returns onl
 	assert.equal(sabotaged, 4);
 	assert.deepEqual(run.candidate?.paths, ["test/example.test.sh"]);
 	assert.match(summary(run), /^Check: sh test\/example.test.sh\nOn the current code it fails, as it should/);
-	assert.match(summary(run), /2 workers could not get wrong code past it\.$/);
+	assert.match(
+		summary(run),
+		/2 agents could not get wrong code past it\. Accept this patch before you use the check\.$/,
+	);
 	assert.deepEqual(findings(run), []);
 	// Expected to fail until the behavior exists, so it is not recorded as this patch's check.
 	assert.equal(run.check, undefined);
@@ -324,7 +328,7 @@ test("write_tests rejects tests that wrong code always passes, and remembers eve
 			write(run.cwd, "example.txt", "f\n");
 			return { data: { wrong: true, how: "It says f." } };
 		}
-		seen.push(run.assignment.constraints?.join("\n") ?? "");
+		seen.push(shown(run));
 		if (seen.length === 2) write(run.cwd, "source.txt", "sneaky\n");
 		else write(run.cwd, "test/example.test.sh", `grep -q f example.txt # ${run.id}`);
 		return { data: { command: "sh test/example.test.sh" } };
@@ -387,7 +391,7 @@ test("review separates failures the harness saw from concerns nobody proved", as
 		assert.equal(run.assignment.workspace, "snapshot");
 		assert.equal(readFileSync(join(run.cwd, "example.txt"), "utf8"), "changed\n");
 		if (objective.startsWith("Try to disprove"))
-			return { data: { real: !objective.includes("Nitpick"), reason: "Checked the source." } };
+			return { data: { real: !shown(run).includes("Nitpick"), reason: "Checked the source." } };
 		if (objective.includes("Find behavior")) {
 			write(run.cwd, "probe.sh", "echo expected fixed; exit 1");
 			const concern = { where: "example.txt:1", why: "It should say fixed." };
@@ -518,14 +522,14 @@ test("diagnose tests distinct causes and returns only those that survive", async
 			const cause = (name: string) => ({ cause: name, evidence: "Log", experiment: "Remove it" });
 			if (objective.startsWith("Merge")) return { data: { causes: [cause("race"), cause("cache")] } };
 			if (objective.startsWith("Propose")) return { data: { causes: [cause("race"), cause("a race")] } };
-			const confirmed = survives && objective.endsWith("race");
+			const confirmed = survives && shown(run).startsWith("The possible cause\nrace\n");
 			if (confirmed) write(run.cwd, "example.txt", "no race\n");
 			return { data: { verdict: confirmed ? "confirmed" : "ruled_out", evidence: "Ran it." } };
 		});
 		const run = await s.finish({ name: "diagnose", task: "It hangs", check: "echo hung; exit 1" });
 		assert.equal(run.result?.status, survives ? "completed" : "failed");
 		assert.match(run.result?.decisions[0] ?? "", /Ruled out/);
-		assert.match(s.workers(run.id)[0].assignment.constraints?.join("\n") ?? "", /fails with:\nhung/);
+		assert.equal(shown(s.workers(run.id)[0]), "Output of echo hung; exit 1\nhung");
 		if (survives) {
 			const [, experiment = ""] = /^Confirmed: race. Ran it. The experiment is in (\S+)\.$/.exec(summary(run)) ?? [];
 			assert.match(s.state.readArtifact(experiment), /\+no race/);

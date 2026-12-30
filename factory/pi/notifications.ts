@@ -106,7 +106,7 @@ export function notifications(pi: ExtensionAPI, state: SessionState) {
 				customType: "factory.results",
 				display: false,
 				content:
-					"Factory update. Resolve affected work or questions. Inspect IDs for evidence. " +
+					"Factory update. Answer questions first, then deal with the results. Use inspect with an ID for the full evidence. " +
 					JSON.stringify({ results: resultView(runs), operations }),
 				details: {
 					runs: runs.filter((r) => r.status !== "waiting").map((r) => r.id),

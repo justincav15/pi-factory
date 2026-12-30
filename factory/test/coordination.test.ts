@@ -9,7 +9,7 @@ import { agentResult, LEAD } from "../core/contracts.ts";
 import { impact, overlaps } from "../core/impact.ts";
 import * as jobs from "../core/jobs.ts";
 import { loadView, needsAttention, summarizeRun } from "../core/views.ts";
-import { assignmentPrompt } from "../pi/context.ts";
+import { pinnedInputs } from "../pi/brief.ts";
 import { notifications } from "../pi/notifications.ts";
 import { buildTools } from "../pi/tools.ts";
 import { board } from "../ui/client/board.ts";
@@ -151,8 +151,7 @@ test("a mixed intake exposes pending overlaps, stale owners, checks and transiti
 	};
 	const edit = { profile: "worker", objective: "Update test", scope: ["button.test.ts"] };
 	const owner = await factory.delegate(LEAD, { ...edit, inputs: [plan] }, { work: refactor.id });
-	const kickoff = JSON.parse(assignmentPrompt(state, state.run(owner)));
-	const preview = kickoff.inputs.find((v: { id: string }) => v.id === plan).content;
+	const preview = pinnedInputs(state, state.run(owner)).find((pin) => pin.ref === plan)?.content ?? "";
 	assert.match(preview, /Shared principle/);
 	assert.match(preview, /must preserve focus/);
 	const patch = await factory.delegate(LEAD, edit, { work: bug.id });

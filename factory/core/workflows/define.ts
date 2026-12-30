@@ -26,31 +26,31 @@ function list(description: string) {
 const item = Type.Object(
 	{
 		task: Type.String({ pattern: "\\S" }),
-		scope: list("Files or directories this item may change."),
-		inputs: list("Exact artifact revisions for this item."),
+		scope: list("Files or directories this one may change."),
+		inputs: list("Saved work for this one."),
 	},
 	{ additionalProperties: false },
 );
 export type WorkflowItem = Static<typeof item>;
 
 export const workflowFields = {
-	task: text("What the work must achieve, with the decisions already made."),
+	task: text("The outcome, with what is already decided."),
 	items: Type.Optional(Type.Array(item, { minItems: 1, description: "One entry per piece of work." })),
-	check: text("Command that passes only when the work is right. It runs for every attempt, so keep it focused."),
-	target: text("Exact patch or plan to review, e.g. a-123@2."),
+	check: text("Command that passes only when the work is right. It runs for each attempt, so keep it focused."),
+	target: text("Patch or plan to review, e.g. a-123@2."),
 	expect: Type.Optional(
 		Type.Enum(["fail", "pass"] as const, {
 			type: "string",
-			description: "What new tests should do on the current code. Default fail, for behavior not built yet.",
+			description: "What new tests do on today's code. Default fail, for behavior not built yet.",
 		}),
 	),
 	attempts: Type.Optional(Type.Integer({ minimum: 2, maximum: 5, description: "Workers per round. Default 3." })),
-	role: text("Configured role for the main workers, if not the usual one."),
+	role: text("Role for the main agents, if not the usual one."),
 	workspace: Type.Optional(
 		Type.Enum(["read", "edit"] as const, { type: "string", description: "Default edit if the role can edit." }),
 	),
-	scope: list("Allowed files or directories. Tests and check settings stay protected unless you name them here."),
-	inputs: list("Exact artifact revisions every worker gets, e.g. a-123@2."),
+	scope: list("Files or directories it may change. Tests and check settings stay protected unless you name them."),
+	inputs: list("Saved work every agent gets, by exact version, e.g. a-123@2."),
 };
 
 const workflowArgs = Type.Object(workflowFields);

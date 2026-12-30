@@ -1,5 +1,5 @@
 ---
-purpose: Challenges a finished change with fresh eyes. Give it a snapshot and one patch to run tests.
+purpose: Challenges a finished change with fresh eyes and shows what is wrong with it. Changes nothing.
 model: openai/gpt-6.2-sol
 thinking: high
 tools: [read, grep, find, ls, bash]

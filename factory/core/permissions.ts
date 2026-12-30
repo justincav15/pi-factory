@@ -12,44 +12,58 @@ interface JobRule {
 
 // Share the action contract with the Pi adapter. The host still checks every invocation.
 export const jobRules = {
-	select: { leadOnly: true, requires: [], fields: ["id"], help: "Select job id or omit to return to checkout." },
+	select: {
+		leadOnly: true,
+		requires: [],
+		fields: ["id"],
+		help: "Read from a job's branch. Without id, go back to the checkout.",
+	},
 	create: {
 		leadOnly: true,
 		requires: ["edit"],
-		fields: ["objective", "requirements", "from"],
-		help: "Create task branch with objective, original requirements and optional from job id.",
+		fields: ["objective", "requirements", "from", "work", "workstream", "schedulingNote"],
+		help: "Start a task branch. Copy the user's requirements as given. from builds on another job, and work attaches a task you already track. Returns the job and task IDs that writable assignments need.",
 	},
-	reopen: { leadOnly: true, requires: ["edit"], fields: ["id"], help: "Reopen finished job id." },
+	reopen: { leadOnly: true, requires: ["edit"], fields: ["id"], help: "Continue a finished job on its branch." },
 	finish: {
 		leadOnly: true,
 		requires: ["edit"],
 		fields: ["title", "summary", "delivery"],
-		help: "Finish commits verified work. Supply a public-safe title and PR summary. Live project settings govern delivery. Restrict to local or pr when requested.",
+		help: "Commit verified work and deliver it as the project allows. Write a title and summary that are safe to publish. Use delivery local or pr if the user wants less.",
 	},
 	deliver: {
 		leadOnly: true,
 		requires: ["edit"],
-		fields: [],
-		help: "Deliver retries the recorded push, PR and eligible merge for a verified jobId. Inspect blockers first.",
+		fields: ["jobId"],
+		help: "Retry a blocked push, pull request or merge after fixing its cause.",
 	},
-	init: { leadOnly: true, requires: ["edit"], fields: [], help: "Init empty Git base with user confirmation." },
+	init: {
+		leadOnly: true,
+		requires: ["edit"],
+		fields: [],
+		help: "Create an empty first commit in a folder that has none. The user confirms.",
+	},
 	publish: {
 		requires: [],
 		fields: ["kind", "title", "content", "summary", "inputs", "previous"],
-		help: "Publish kind, title, content, optional summary and inputs. Revise via previous id@revision.",
+		help: "Save a plan, report or document that others can pin. previous revises an earlier version.",
 	},
 	snapshot: {
 		requires: ["edit"],
 		fields: ["title", "inputs", "previous"],
-		help: "Snapshot diff and tree for review. Can revise previous.",
+		help: "Save the current changes as a patch to review or test.",
 	},
 	accept: {
 		requires: ["delegate", "edit"],
 		fields: ["ids"],
-		help: "Accept direct patches by ids in order until conflict. Retry pending writes.",
+		help: "Apply your agents' patches in order, up to the first conflict. Repeat it to complete an interrupted one.",
 	},
-	reject: { requires: ["delegate", "edit"], fields: ["id", "reason"], help: "Reject patch id with reason." },
-	verify: { requires: ["verify"], fields: ["command"], help: "Verify current tree with command and save evidence." },
+	reject: { requires: ["delegate", "edit"], fields: ["id", "reason"], help: "Turn a patch down." },
+	verify: {
+		requires: ["verify"],
+		fields: ["command"],
+		help: "Run a command on the current files and record the result as evidence.",
+	},
 } as const satisfies Record<string, JobRule>;
 export type JobAction = keyof typeof jobRules;
 

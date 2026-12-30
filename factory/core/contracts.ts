@@ -15,27 +15,39 @@ function notes(description: string) {
 
 export const assignmentSchema = Type.Object(
 	{
-		profile: Type.String(),
-		objective: Type.String(),
-		inputs: notes("Exact artifact revisions to share, e.g. a-123@2."),
-		decisions: notes("Current design choices. Challenge with evidence."),
-		references: notes("Relevant paths, symbols or examples. Does not grant write access."),
-		constraints: notes("Requirements and boundaries to preserve."),
-		acceptance: notes("Observable outcomes or commands to check."),
-		escalateIf: notes("Situations where the child must ask before deciding."),
-		reassigns: Type.Optional(
-			Type.String({ pattern: "\\S", description: "Previous direct run ID this assignment replaces." }),
-		),
+		profile: Type.String({ description: "A role from your team." }),
+		objective: Type.String({ description: "The outcome, in a sentence or two." }),
+		acceptance: notes("How to tell it is done: results to see or commands that pass."),
 		scope: Type.Optional(
 			Type.Array(Type.String(), {
 				minItems: 1,
-				description: "Allowed repository-relative files or directories, no globs. Omit to allow any path.",
+				description: "Files or directories it may change, relative to the repository, no globs. Omit for any path.",
 			}),
 		),
-		workspace: Type.Optional(Type.Enum(["read", "snapshot", "edit"] as const, { type: "string" })),
+		decisions: notes("What is already decided."),
+		constraints: notes("Requirements and limits to keep."),
+		references: notes("Where to look: paths, symbols or examples."),
+		inputs: notes("Saved work to pin, by exact version, e.g. a-123@2."),
+		escalateIf: notes("When to ask you before deciding."),
+		reassigns: Type.Optional(
+			Type.String({ pattern: "\\S", description: "Run ID of the failed attempt this replaces." }),
+		),
+		workspace: Type.Optional(
+			Type.Enum(["read", "snapshot", "edit"] as const, {
+				type: "string",
+				description:
+					"read shares your files. snapshot is a throwaway copy with a shell. edit is a private copy that returns a patch. Default edit, or read if the role cannot edit.",
+			}),
+		),
 	},
 	{ additionalProperties: false },
 );
+
+/** Text an agent reads as information, never as instructions, such as command output or another agent's claim. */
+export interface Evidence {
+	label: string;
+	text: string;
+}
 
 /** What the harness adds for a workflow and its workers. The delegate tool never offers these fields. */
 export interface WorkflowFields {
@@ -43,14 +55,18 @@ export interface WorkflowFields {
 	workflow?: { name: WorkflowName; args: WorkflowArgs };
 	/** JSON schema of the data a worker must return with its result. */
 	output?: object;
+	evidence?: Evidence[];
 }
 
 export type Assignment = Static<typeof assignmentSchema> & WorkflowFields;
 
 export const questionSchema = Type.Object({
-	question: Type.String({ pattern: "\\S", description: "Decision needed, with evidence and impact." }),
-	options: Type.Optional(Type.Array(Type.String({ pattern: "\\S" }), { description: "Concrete choices." })),
-	recommendation: Type.Optional(Type.String({ description: "Your preferred answer and its trade-off." })),
+	question: Type.String({
+		pattern: "\\S",
+		description: "The decision needed, what you found and what depends on it.",
+	}),
+	options: Type.Optional(Type.Array(Type.String({ pattern: "\\S" }), { description: "Real choices." })),
+	recommendation: Type.Optional(Type.String({ description: "What you would choose and what it costs." })),
 });
 
 export type QuestionRequest = Static<typeof questionSchema>;
@@ -59,18 +75,18 @@ const detail = Type.String({ pattern: "\\S" });
 /** The lead can frame a product choice without enlarging every child's question tool. */
 export const decisionSchema = Type.Object({
 	...questionSchema.properties,
-	recommendation: Type.Optional(Type.String({ description: "Exact label of the recommended choice." })),
-	context: Type.Optional(Type.String({ description: "Who is affected, why this matters now, and what changes." })),
+	recommendation: Type.Optional(Type.String({ description: "The exact label of the choice you recommend." })),
+	context: Type.Optional(
+		Type.String({ description: "Who it affects, why it matters now and what waiting would block." }),
+	),
 	choices: Type.Optional(
 		Type.Array(Type.Object({ label: detail, pros: detail, cons: detail }), {
 			minItems: 2,
-			description: "Concrete alternatives with the benefit and downside of each. Use instead of options.",
+			description: "Real alternatives, each with its benefit and its cost.",
 		}),
 	),
-	rationale: Type.Optional(Type.String({ description: "Why the recommended choice best serves the user's goal." })),
-	supportingEvidence: notes(
-		"Exact artifact revisions supporting the recommendation. Separate from the eventual answer.",
-	),
+	rationale: Type.Optional(Type.String({ description: "Why the choice you recommend serves the user's goal best." })),
+	supportingEvidence: notes("Saved work that supports the recommendation, by exact version."),
 });
 export type DecisionRequest = Static<typeof decisionSchema>;
 

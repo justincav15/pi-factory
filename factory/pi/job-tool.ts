@@ -19,13 +19,13 @@ const fields = {
 	objective: optionalString,
 	requirements: optionalString,
 	from: optionalString,
-	kind: optionalString,
+	kind: Type.Optional(Type.String({ description: "plan, report, document or another short name." })),
 	title: optionalString,
 	content: optionalString,
 	summary: optionalString,
 	delivery: Type.Optional(Type.Enum(["local", "pr"] as const, { type: "string" })),
-	previous: optionalString,
-	inputs: Type.Optional(Type.Array(Type.String())),
+	previous: Type.Optional(Type.String({ description: "Exact version, e.g. a-123@1." })),
+	inputs: Type.Optional(Type.Array(Type.String(), { description: "Saved work it builds on, by exact version." })),
 	command: optionalString,
 	reason: optionalString,
 };
@@ -35,12 +35,7 @@ type JobRequest = Static<typeof argumentsSchema> & { action: JobAction };
 
 function parameters(allowed: JobAction[], root: boolean) {
 	const keys = new Set<keyof typeof fields>(allowed.flatMap((name) => jobRules[name].fields));
-	if (root) {
-		keys.add("jobId");
-		keys.add("work");
-		keys.add("workstream");
-		keys.add("schedulingNote");
-	}
+	if (root) keys.add("jobId");
 	const selected = Type.Pick(argumentsSchema, [...keys]);
 	return Type.Object({ action: Type.Enum(allowed, { type: "string" }), ...selected.properties });
 }
@@ -51,14 +46,16 @@ export function jobTool(getFactory: () => Factory, actor: string, allowed: JobAc
 		label: "Job",
 		executionMode: "sequential",
 		description: [
-			...allowed.map((name) => jobRules[name].help),
-			...(actor === LEAD
-				? ["Target jobId explicitly across jobs. On create, work attaches an existing unbound work ID."]
-				: []),
-			...(allowed.includes("accept") && allowed.includes("verify")
-				? ["Supply command on accept to verify after the whole batch succeeds."]
-				: []),
-		].join(" "),
+			actor === LEAD
+				? "Manage task branches and saved work. jobId names a job other than the selected one. In live mode slow actions report back later."
+				: "Save work and evidence.",
+			...allowed.map((name) => {
+				// Checking after a batch needs both permissions, so it is not part of either rule.
+				const checks = name === "accept" && allowed.includes("verify");
+				const fields = [...jobRules[name].fields, ...(checks ? ["command"] : [])];
+				return `${name}(${fields.join(", ")}): ${jobRules[name].help}${checks ? " command then checks the result." : ""}`;
+			}),
+		].join("\n"),
 		parameters: parameters(allowed, actor === LEAD),
 		async execute(_id, params, signal, _update, ctx) {
 			if (!allowed.includes(params.action)) throw new Error("Action unavailable.");

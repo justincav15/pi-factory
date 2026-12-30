@@ -1,6 +1,6 @@
 // Several workers try the same task. The first patch the harness sees pass wins.
 import type { Outcome } from "../workflow.ts";
-import { inTurn, judged, lesson } from "./common.ts";
+import { inTurn, judged, lesson, numbered, printed } from "./common.ts";
 import type { Workflow } from "./define.ts";
 
 /** Workers on one model tend to repeat each other's mistakes. A different first move spreads them out. */
@@ -13,7 +13,7 @@ const openings = [
 ];
 
 export const race = {
-	help: "One hard task with a check that fails now. Several workers try it, the first patch to pass wins and the rest stop. If none pass, a second round sees the failures.",
+	help: "One hard task with a check that fails now. Several agents try it and the first patch to pass wins. If none pass, a second round learns from the failures.",
 	required: ["task", "check"],
 	optional: ["attempts", "role", "scope", "inputs"],
 	roles: ["worker"],
@@ -32,15 +32,14 @@ export const race = {
 		const judge = inTurn();
 		for (const round of [0, 1]) {
 			flow.step(round ? "Trying again with the failures attached" : `Trying ${attempts} ways`);
-			const lessons = failures.length
-				? [`Earlier attempts failed. Do not repeat them.\n\n${failures.join("\n\n")}`]
-				: [];
+			const evidence = [printed(check, before.output), ...numbered("Failed attempt", failures)];
+			const lessons = failures.length ? ["Earlier attempts failed, as shown below. Do not repeat them."] : [];
 			const stop = new AbortController();
 			let winner: Outcome | undefined;
 			await flow.parallel(Array.from({ length: attempts }), async (_, i) => {
 				const opening = openings[(round * attempts + i) % openings.length];
-				const constraints = [...judged(check, before.output), opening, ...lessons];
-				const attempt = await flow.agent({ role, objective: task, constraints }, stop.signal);
+				const constraints = [...judged(check), opening, ...lessons];
+				const attempt = await flow.agent({ role, objective: task, constraints, evidence }, stop.signal);
 				tried.push(attempt);
 				// Judge one at a time, so an attempt that finishes second never costs another check.
 				await judge(async () => {
