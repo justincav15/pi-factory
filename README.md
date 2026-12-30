@@ -90,20 +90,20 @@ One row in a 1,000-contact file has a bad address. Should the other 999 go throu
     <th width="50%"><a href="pi-memory/README.md#explore-strata">Explore Strata</a></th>
   </tr>
   <tr>
-    <td><a href="docs/design/factory-roles.png"><img src="docs/design/factory-roles.png" alt="Worker model, tools, permissions and concurrency in the roles editor"></a></td>
+    <td><a href="docs/design/factory-roles.png"><img src="docs/design/factory-roles.png" alt="Worker model, instructions and permissions in the roles editor, with team settings above the roles"></a></td>
     <td><a href="docs/design/factory-strata.png"><img src="docs/design/factory-strata.png" alt="A Strata topic about import retries with two source chats"></a></td>
   </tr>
   <tr>
-    <td>Choose each role’s model and tools. Set an optional concurrency limit for the whole team.</td>
+    <td>Choose each role’s model and permissions. Set a concurrency limit and project delivery for the whole team.</td>
     <td>Inspect prompts and core memory. Trace a topic or skill to its source chat and correct a revision.</td>
   </tr>
 </table>
 
-**Choose a worker model.** In **Configure roles → Worker**, change the model and save. Reopen the session. Leads delegate by role and purpose, so changing providers takes no prompt edits.
+**Choose a worker model.** In **Roles → Worker**, change the model and save. Reopen the session. Leads delegate by role and purpose, so changing providers takes no prompt edits.
 
-**Optional DeepSeek preset.** Run `pi-factory auth login deepseek --api-key` before launching the UI. Open **Configure roles → Hybrid preset**, preview the draft and **Save changes**. Start or reopen a session to apply it. Scouts, workers, researchers and writers use DeepSeek Flash. The lead, domain lead and escalation reviewer keep their models. Check **Activity** for concurrency, tokens and reported cost.
+**Optional DeepSeek preset.** Run `pi-factory auth login deepseek --api-key` before launching the UI. Open **Roles → Hybrid preset**, preview the draft and **Save changes**. Start or reopen a session to apply it. Scouts, workers, researchers and writers use DeepSeek Flash. The lead, domain lead and escalation reviewer keep their models. Check **Activity** for concurrency, tokens and reported cost.
 
-**Let the lead ship.** In a trusted GitHub checkout, configure Git push access and sign in with `gh auth login` or provide `GH_TOKEN`. Open **Configure roles → Lead → Project delivery** and select **Open a pull request and merge when ready**. Save and reopen the session. [See the checks and recovery steps](factory/README.md#github-delivery).
+**Let the lead ship.** In a trusted GitHub checkout, configure Git push access and sign in with `gh auth login` or provide `GH_TOKEN`. Open **Roles → Team settings → Project delivery** and select **Open a pull request and merge when ready**. Save and reopen the session. [See the checks and recovery steps](factory/README.md#github-delivery).
 
 **Several workers on one problem.** The lead can start a [ready-made workflow](factory/README.md#ready-made-workflows). One gives a hard fix to several workers and keeps the first patch that passes a check. Another repeats a change across many files once the lead approves an example. By default each workflow stops starting workers at $5, and all of them at $20 per session.
 

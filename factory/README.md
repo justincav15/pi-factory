@@ -42,22 +42,24 @@ A **workstream** groups related tasks on the [work board](../docs/design/factory
 
 | Find | Where to look |
 | --- | --- |
-| A large backlog | Up to five unfinished streams start expanded. With more, use the [compact overview](../docs/design/factory-overview.png). Expand a row to reveal its tasks. |
+| A large backlog | Up to five unfinished streams start expanded. With more, use the [compact overview](../docs/design/factory-overview.png). Expand a row to reveal its tasks. Each row shows its three newest finished tasks and one button for the rest. |
 | A specific task | Press `/` and search by stream, task, agent or branch. Status and team filters keep each matching stream together. `Ctrl+K` or `⌘K` searches the whole session and can reveal a filtered row. |
-| A dependency | Open a card for owners, acceptance criteria, branches, checks and artifacts. A blocked count applies only to the affected tasks. Follow overlap warnings to the other owners. |
-| A running agent | Expand a domain lead in the sidebar or open **Agent tree**. **Agent activity** shows live previews. Select an agent to inspect it, steer it or cancel its subtree. |
-| A change | Open a proposed patch to review changes to verification files. Select a branch in an expanded row to see worktree and cleanup status. |
-| Usage | **Activity** shows concurrency, lead context, tokens, quality, throughput and reported spend. **Export JSON** downloads [session metrics](#reading-a-report) without chat text. |
+| A task | Open its card. Anything that needs attention comes first, then the latest result and who is working on it. Goals, evidence and the branch open below. Follow overlap warnings and dependencies to the other tasks. |
+| An agent | Expand a domain lead in the sidebar or open the **Agent tree**. Finished branches fold into a chip such as **3 agents, 1 kept**. Failures, questions and patches nobody has reviewed always stay in view. Select an agent to see what it is doing now, give it guidance or stop it and the agents under it. |
+| A change | Open an agent’s **Changes** for the files and the patch. Edits to tests or check settings are flagged above it. Select a branch in an expanded row to see worktree and cleanup status. |
+| Usage | **Activity** starts with verified tasks, first-check passes and cost, then groups agents by task. **More numbers** covers tokens, lead context, coordination, throughput and quality. **Export JSON** downloads [session metrics](#reading-a-report) without chat text. |
 
 Streams needing a decision appear first, followed by urgent, active, queued and completed work. Sorting and filters never change the lead’s queue. **Expand all** and **Collapse all** affect visible rows. The tab remembers your view for the open chat across live updates. Column counts reflect visible streams. The inbox count covers the whole chat.
 
+Every closed section says what is inside, such as **Changes · 2 files, kept**. The tab remembers the ones you open.
+
 #### Answer a decision
 
-Open **Decisions** or the [Decision inbox](../docs/design/decision-inbox.png). The lead handles routine agent questions. For a new escalation, read the context, options, pros and cons, recommendation and rationale. Open linked tasks and supporting evidence when available. Choose an option, add a note or write your own answer. **Send decision** records your answer as evidence for linked work. **History** keeps answered and dismissed requests.
+Open **Decisions** or the [Decision inbox](../docs/design/decision-inbox.png). The lead handles routine agent questions. For a new escalation, read the context and compare the options. The lead’s recommendation is marked on its option with the reason. **Supporting evidence** and **Affected work** open below. Choose an option, add a note or write your own answer. **Send decision** records your answer as evidence for linked work. **History** keeps answered and dismissed requests.
 
 #### Configure roles
 
-Open [Configure roles](../docs/design/factory-roles.png) at the bottom of the sidebar. Pick an existing role or use **New role** to start from a built-in profile. Review the model, thinking level, instructions, team, capabilities and allowed tools. **Save changes** writes the same [`factory.json`](#profiles-and-delegation) used by the terminal. Changes take effect when you start or reopen a session.
+Open [**Roles**](../docs/design/factory-roles.png) in the navigation. Pick an existing role or use **New role** to start from a built-in profile. Set its model, thinking level and instructions. Leads choose a role by its **When to use it** line, so say what the role is for. **Permissions** and **Team** open below. **Team settings**, above the roles, holds the agent limit and project delivery. **Save changes** writes the same [`factory.json`](#profiles-and-delegation) used by the terminal. Changes take effect when you start or reopen a session.
 
 Choose **Worker → Model** to switch implementations. The lead sees callable role names and their purposes. It decides how to split and sequence the work. You control the model behind each role. Keep provider names out of role instructions if you want to switch without rewriting them.
 
@@ -65,7 +67,7 @@ The optional Hybrid preset configures several roles at once.
 
 1. Before launching the UI, run `pi-factory auth login deepseek --api-key`. Check credentials with `pi-factory auth check --provider deepseek --no-refresh`. Keep credentials for the models your other roles use.
 2. Choose **Hybrid preset → Preview hybrid preset**. The draft sets scouts, workers, researchers and writers to `deepseek/deepseek-flash`. It preserves lead, domain lead and reviewer models. It adds a Flash `fastReviewer` and research and writing roles when missing.
-3. Optionally set **Concurrent children across all roles**. Blank leaves concurrency to the lead. The limit applies across the session tree and does not cap spend.
+3. Optionally set **Team settings → Agents working at once**. Blank leaves concurrency to the lead. The limit applies across the session tree and does not cap spend.
 4. Review the draft and choose **Save changes**. After active work settles, open **Session history → New session** or reopen a saved chat.
 
 Research and writing roles can use local material and approved `researchSources`. A writer can publish a document without a Git job. Changing the scout model here leaves the [memory refinement model](../pi-memory/README.md#choose-a-dream-model) unchanged.
@@ -173,7 +175,7 @@ Use `/report session` to include read-only investigations and planning before a 
 
 ### GitHub delivery
 
-Use **Configure roles → Lead → Project delivery** in a trusted project. Check the repository and base branch shown under the selector. **Save changes** and open a new session or reopen the current one. The browser and terminal share this setting.
+Use **Roles → Team settings → Project delivery** in a trusted project. Check the repository and base branch shown under the selector. **Save changes** and open a new session or reopen the current one. The browser and terminal share this setting.
 
 | Setting | What the live lead does after verification |
 | --- | --- |
@@ -275,11 +277,13 @@ Tools follow the active role and mode.
 
 ### What reaches each model
 
-Each built-in role is a markdown file in [roles/](roles/): model, thinking, tools and capabilities in the frontmatter, instructions in the body. [lead.md](roles/lead.md) also holds the root's own prompt sections. [prompts/](prompts/) holds the text every child receives, guidance shared by leads and children, and the follow-up messages sent when a model must answer children or submit a result. [context.ts](pi/context.ts) decides which sections apply. The root receives Factory’s Pi prompt section alongside its normal Pi instructions. Each child starts a separate Pi session with its role, assignment, original job requirements, selected artifacts and the trusted `AGENTS.md` at its workspace root when present. The parent conversation, `APPEND_SYSTEM.md`, user extensions and skills stay out of child sessions. Matching memory is added only to outgoing requests.
+Each built-in role is a markdown file in [roles/](roles/): purpose, model, thinking, tools and capabilities in the frontmatter, instructions in the body. [lead.md](roles/lead.md) also holds the root's own prompt sections. [prompts/](prompts/) holds the text every child receives, guidance shared by leads and children, and the follow-up messages sent when a model must answer children or submit a result. [context.ts](pi/context.ts) decides which sections apply, so each rule is written once and reaches only the roles it concerns. Leads see each role they can call with its purpose. The lead's own prompt replaces Pi's default introduction. A system prompt you set in Pi and the rules of your other extensions stay. Each child starts a separate Pi session with its role, assignment, original job requirements, selected artifacts and the trusted `AGENTS.md` at its workspace root when present. The parent conversation, `APPEND_SYSTEM.md`, user extensions and skills stay out of child sessions. Matching memory is added only to outgoing requests.
+
+An assignment is a short brief: the outcome, the files in scope, how to tell it is done, what is decided and when to ask. Requirements and a lead's plans follow as binding. Patches, command output and other agents' reports come last, marked as information, in blocks their contents cannot close.
 
 All artifact previews share 4,500 characters per assignment. The full text stays available by exact ID through `inspect`. Routine text output from read, grep, find, ls and bash above 8,000 characters gets the same head and tail preview from its first request onward. `inspect` with the original `toolCallId` retrieves the saved output. Errors, images, explicit inspections and handoffs stay intact. This keeps old previews stable as the chat grows. Actual prefix reuse depends on the provider.
 
-Pi controls automatic compaction. Trusted children inherit the launch project's merged Pi compaction settings at session start, including `compaction.modelOverrides` in `settings.json`. The threshold is the model context window minus `reserveTokens`. For a 400,000-token model, a reserve of 50,000 targets 350,000. A 272,000-token model with the default 16,384 reserve compacts around 255,616. Choose overrides per exact provider/model and preserve enough output headroom. The default recent tail is 20,000 tokens. Factory restores work and decision pointers after compaction, and a child gets its current assignment and outstanding child IDs.
+Pi controls automatic compaction. Trusted children inherit the launch project's merged Pi compaction settings at session start, including `compaction.modelOverrides` in `settings.json`. The threshold is the model context window minus `reserveTokens`. For a 400,000-token model, a reserve of 50,000 targets 350,000. A 272,000-token model with the default 16,384 reserve compacts around 255,616. Choose overrides per exact provider/model and preserve enough output headroom. The default recent tail is 20,000 tokens. Factory restores work and decision pointers after compaction, and a child gets its whole assignment again with the IDs of agents it has not collected.
 
 ### Planning and dispatch
 
@@ -364,7 +368,7 @@ For example, this call races three workers on the pagination fix.
 - **Roles still choose the models.** Set `role` to use another configured role. `review` prefers the hybrid preset's `fastReviewer` when it exists.
 - **Copies are cleaned up.** After a success, unused, review and experiment copies are removed. Finished work in them stays readable as saved patches. After a failure, every copy stays for inspection.
 
-The board shows a workflow with its current step above its workers. **Activity** and `/report session` list how often each one ran, how many completed and what they cost. A workflow interrupted by a restart has to be started again. Agents cannot write their own workflows yet.
+The board shows a workflow with its current step above its workers. A label such as **Attempt 2** tells them apart for you, and the workers never see it. **Activity** and `/report session` list how often each one ran, how many completed and what they cost. A workflow interrupted by a restart has to be started again. Agents cannot write their own workflows yet.
 
 ### Choosing a delivery mode
 

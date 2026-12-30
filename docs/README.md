@@ -11,7 +11,7 @@ The screenshots use one fictional project and offline data. Open each image at f
 | [Work board](design/factory-board.png) | Three workstreams for a CSV import feature, a domain lead’s team and two open decisions |
 | [Compact board](design/factory-overview.png) | 50 workstreams and 250 tasks with one stream expanded |
 | [Decision inbox](design/decision-inbox.png) | A malformed row, two product choices and the lead’s recommended handling |
-| [Configure roles](design/factory-roles.png) | A draft Hybrid preset with a DeepSeek worker and a shared concurrency limit |
+| [Configure roles](design/factory-roles.png) | The Hybrid preset’s DeepSeek worker with its permissions open, and team settings above the roles |
 | [Strata](design/factory-strata.png) | A project topic about retrying imports, its verification command and two source chats |
 
 ## Design archive

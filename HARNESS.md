@@ -22,7 +22,8 @@ The [Factory operating policy](factory/OPERATING-POLICY.md) governs live work. T
 | --- | --- | --- |
 | Profiles, model defaults, shared paths and required checks | [Roles](factory/roles/), [Factory config](factory/core/config.ts) and [example](factory/factory.example.json) | [Permissions](factory/test/permissions.test.ts) |
 | Live work and user decisions | [Work and decisions](factory/core/work.ts), [per-job operations](factory/core/operations.ts) and [lead notifications](factory/pi/notifications.ts) | [Work](factory/test/work.test.ts) and [coordination](factory/test/coordination.test.ts) |
-| Browser workspace, workstreams and role editor | [Server](factory/ui/server.ts), [session adapter](factory/ui/workspace.ts), [board index](factory/ui/client/workstreams.ts) and [settings](factory/ui/settings.ts) | [UI](factory/test/ui.test.ts) and [board](factory/test/board.test.ts) |
+| Browser workspace, workstreams and role editor | [Server](factory/ui/server.ts), [session adapter](factory/ui/workspace.ts), [board index](factory/ui/client/workstreams.ts) and [settings](factory/ui/settings.ts) | [UI](factory/test/ui.test.ts), [board](factory/test/board.test.ts) and [screens](factory/test/screens.test.ts) |
+| Prompts, tool text and assignments | [Roles](factory/roles/), [shared sections](factory/prompts/), [prompt builder](factory/pi/context.ts), [assignment brief](factory/pi/brief.ts) and [tools](factory/pi/tools.ts) | [Prompts](factory/test/prompts.test.ts) and [brief](factory/test/brief.test.ts) |
 | Strata, context and source citations | [Context](factory/ui/context.ts), [viewer](factory/ui/client/strata.ts), [memory handler](pi-memory/src/pi/strata.ts) and [source reader](pi-memory/src/pi/sources.ts) | [Strata](pi-memory/test/strata.test.ts) and [UI](factory/test/ui.test.ts) |
 | Role boundaries, dispatch, questions and cancellation | [Assignment preparation](factory/core/assignments.ts), [execution slots](factory/core/scheduling.ts) and [live tasks](factory/core/factory.ts) | [Delegation](factory/test/delegation.test.ts) and [orchestration](factory/test/orchestration.test.ts) |
 | Ready-made workflows and their limits | [Engine](factory/core/workflow.ts), [one file per workflow](factory/core/workflows/) and [how they run](factory/ARCHITECTURE.md#ready-made-workflows) | [Workflows](factory/test/workflow.test.ts) |
@@ -36,7 +37,7 @@ For longer traces, follow [one patch from assignment to commit](factory/ARCHITEC
 
 ## What enters a request
 
-The root uses Pi’s project context and a Factory section. [Role files](factory/roles/) define each role. [Prompt builders](factory/pi/context.ts) add [shared instructions](factory/prompts/) and bounded previews of pinned evidence. Each child starts fresh with its role, assignment and trusted workspace-root `AGENTS.md`. Parent history, `APPEND_SYSTEM.md` and skills stay with the root. [Memory](pi-memory/src/render.ts) contributes a small request-only projection. Explicit reads become ordinary saved tool results.
+The root uses Pi’s project context and a Factory section with its own identity. [Role files](factory/roles/) define each role. The [prompt builder](factory/pi/context.ts) adds the [shared sections](factory/prompts/) that apply. The [assignment brief](factory/pi/brief.ts) adds bounded previews of pinned evidence and keeps binding inputs apart from information. Each child starts fresh with its role, assignment and trusted workspace-root `AGENTS.md`. Parent history, `APPEND_SYSTEM.md` and skills stay with the root. [Memory](pi-memory/src/render.ts) contributes a small request-only projection. Explicit reads become ordinary saved tool results.
 
 ## What crosses between extensions
 
