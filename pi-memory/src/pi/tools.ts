@@ -27,8 +27,8 @@ export function memoryTools(current: () => Lookup | undefined, child = false): T
 			name: "memory_search",
 			label: "Search memory",
 			description: child
-				? "Search assignment memory by keyword."
-				: "Search remembered topics and skills by keyword. Set episodes=true for excerpts or sources=true to search complete captured turns.",
+				? "Search what is remembered about the area of your assignment, by keyword. Returns IDs for memory_read."
+				: "Search what earlier sessions learned about this project, by keyword. Returns IDs for memory_read. episodes searches short excerpts of past turns instead, and sources searches their full text.",
 			parameters: Type.Object({
 				query: Type.String({ minLength: 1, maxLength: 200 }),
 				...(child
@@ -55,8 +55,8 @@ export function memoryTools(current: () => Lookup | undefined, child = false): T
 			name: "memory_read",
 			label: "Read memory",
 			description: child
-				? "Read assignment memory by exact ID."
-				: "Read a remembered topic, playbook or authorized episode excerpt by its exact ID. Read source/ IDs in 4000-character pages using offset.",
+				? "Read one remembered topic or procedure in full, by its exact ID."
+				: "Read one remembered topic, procedure or excerpt in full, by its exact ID. A source/ ID comes in pages of 4000 characters. offset picks where to start.",
 			parameters: Type.Object({
 				id: Type.String({ minLength: 1, maxLength: 100 }),
 				...(child ? {} : { offset: Type.Optional(Type.Integer({ minimum: 0 })) }),
