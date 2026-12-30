@@ -117,6 +117,7 @@ dialog::backdrop{background:#05060a80;backdrop-filter:blur(2px)}
 .field-pair{display:grid;grid-template-columns:2fr 1fr;gap:12px}
 .checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:2px 18px}
 #profile label select{padding:9px 11px}
+#profile textarea{field-sizing:content;min-height:84px;max-height:46vh}
 #profile .checks label{display:flex;align-items:flex-start;gap:10px;margin:0;padding:7px 0;color:var(--text);cursor:pointer}
 .checks input{margin-top:2px}
 .role-list .shared{margin-bottom:10px;border-bottom:1px solid var(--line);border-radius:8px 8px 0 0;padding-bottom:14px}
