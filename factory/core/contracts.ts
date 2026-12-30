@@ -56,6 +56,8 @@ export interface WorkflowFields {
 	/** JSON schema of the data a worker must return with its result. */
 	output?: object;
 	evidence?: Evidence[];
+	/** What tells this worker apart in the operator's views. Workers of one workflow often share an objective. */
+	label?: string;
 }
 
 export type Assignment = Static<typeof assignmentSchema> & WorkflowFields;

@@ -8,7 +8,8 @@ import { type ExtensionFactory, ProjectTrustStore } from "@earendil-works/pi-cod
 import { loadConfig } from "../core/config.ts";
 import { agentResult, LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
-import { activity, board, composer, laneFor } from "../ui/client/board.ts";
+import { activity } from "../ui/client/activity.ts";
+import { board, composer, laneFor } from "../ui/client/board.ts";
 import { chat } from "../ui/client/details.ts";
 import { inbox } from "../ui/client/inbox.ts";
 import { RoleEditor } from "../ui/client/roles.ts";
@@ -183,7 +184,10 @@ test(
 		const settings: Settings = await (await get("settings")).json();
 		const grant = { repository: "team/project", base: "main", mode: "merge" };
 		assert.deepEqual(settings.delivery, { ...grant, mode: "local" });
-		assert.match(new RoleEditor(settings).view().value, /Project delivery/);
+		const editor = new RoleEditor(settings);
+		assert.doesNotMatch(editor.view().value, /Project delivery|name="limit"/);
+		editor.team = true;
+		assert.match(editor.view().value, /name="limit"[\s\S]*Project delivery/);
 		const { revision, overrides, limit } = settings;
 		const fields = { revision, overrides, limit };
 		for (const patch of [{ repository: "other/fork" }, { base: "release" }, { mode: "force" }])

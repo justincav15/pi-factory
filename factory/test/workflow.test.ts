@@ -14,6 +14,7 @@ import { inspect, summarizeRun } from "../core/views.ts";
 import { startWorkflow, type WorkflowRequest } from "../core/workflow.ts";
 import { combinePlaces } from "../core/workflows/migrate.ts";
 import { problemLines } from "../core/workflows/repair.ts";
+import { assignmentPrompt } from "../pi/brief.ts";
 import { childRunner } from "../pi/child-session.ts";
 import { childInstructions, leadPrompt } from "../pi/context.ts";
 import { notifications } from "../pi/notifications.ts";
@@ -21,7 +22,7 @@ import { formatReport, reportFor } from "../pi/report.ts";
 import { buildTools } from "../pi/tools.ts";
 import { board } from "../ui/client/board.ts";
 import { inspector } from "../ui/client/details.ts";
-import { performance } from "../ui/client/performance.ts";
+import { measures } from "../ui/client/performance.ts";
 import { snapshot } from "../ui/projection.ts";
 import { git } from "../workspace/git.ts";
 import { isCheckFile } from "../workspace/patches.ts";
@@ -940,22 +941,25 @@ test("the board credits the workflow, not an attempt it stopped", { timeout: 20_
 	const during = s.view();
 	assert.match(board(during, "").value, /Race<small>Trying 3 ways/);
 	assert.match(board(during, "").value, /class="caption">Trying 3 ways/);
-	assert.match(inspector(during, id).value, /Workflow · 3 workers[\s\S]*Now · Trying 3 ways/);
+	assert.match(inspector(during, id).value, /Now<\/h3><p>Trying 3 ways[\s\S]*3 agents, \d running/);
 	await s.factory.ended(id);
 	await jobs.accept(s.factory, LEAD, id);
 	const after = s.view();
 	assert.equal(s.workers(id)[2].result?.status, "cancelled");
 	assert.equal(after.runs.at(-1)?.status, "unused");
 	const text = board(after, "").value;
-	assert.doesNotMatch(text, /Assignment cancelled/);
+	assert.doesNotMatch(text, /Agent stopped/);
 	assert.match(text, /class="owner">.*Race/s);
 	assert.doesNotMatch(inspector(after, id).value, /Trying 3 ways/);
 	assert.match(inspector(after, id).value, /Worker · kept/);
 	assert.match(
 		inspector(after, s.workers(id)[0].id).value,
-		/Unused patch<\/h3><pre>Failed the check \(a-\S+\)\.\nexample.txt</,
+		/Not used<\/h3><p>Failed the check \(a-\S+\)\.<[\s\S]*1 file, unused[\s\S]*<li>example.txt</,
 	);
-	assert.match(performance(after).value, /Race<\/dt><dd>1 \/ 1 completed · 3 workers, 2 unused/);
+	// The label helps the operator tell attempts apart. The agents never see it.
+	assert.match(inspector(after, id).value, /Attempt 2: Fix the example/);
+	for (const worker of s.workers(id)) assert.doesNotMatch(assignmentPrompt(s.state, worker), /Attempt \d/);
+	assert.match(measures(after).value, /Race<\/dt><dd>1 \/ 1 completed · 3 agents, 2 unused/);
 });
 
 test("real Pi workers return checked data, and the tool starts a workflow for the lead", {

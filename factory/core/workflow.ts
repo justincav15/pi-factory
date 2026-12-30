@@ -108,6 +108,8 @@ export interface AgentRequest<T extends TSchema = TSchema> {
 	constraints?: string[];
 	/** Command output and other agents' claims. They inform the worker and never instruct it. */
 	evidence?: Evidence[];
+	/** What tells it apart in the operator's views. The worker never reads it. */
+	label?: string;
 	scope?: string[];
 	inputs?: ArtifactRef[];
 	/** Defaults to the workflow's own. */
@@ -232,6 +234,7 @@ export class WorkflowRun {
 					inputs: [...new Set([...currentInputs(this.state.run(this.run.id)), ...inputs])],
 					workspace,
 					...(request.evidence?.length && { evidence: request.evidence }),
+					...(request.label && { label: brief(request.label, 80) }),
 					...(output && { output }),
 				});
 			} catch (error) {

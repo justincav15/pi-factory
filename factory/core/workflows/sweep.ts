@@ -14,9 +14,9 @@ const cases = Type.Object({
 	),
 });
 const methods = [
-	"Search by names, text and patterns, including other spellings.",
-	"Start at the entry points and follow calls and data.",
-	"Read file by file through the directories where it is most likely.",
+	["By name", "Search by names, text and patterns, including other spellings."],
+	["By calls", "Start at the entry points and follow calls and data."],
+	["By file", "Read file by file through the directories where it is most likely."],
 ];
 
 /** Two workers rarely word a finding alike, but they point at the same line. */
@@ -42,9 +42,10 @@ export const sweep = {
 		let certain = 0;
 		while (quiet < 2 && round < maxRounds) {
 			flow.step(`Round ${++round}, ${confirmed.length} confirmed`);
-			const searches = await flow.parallel(methods, (method) =>
+			const searches = await flow.parallel(methods, ([label, method]) =>
 				flow.agent({
 					role,
+					label,
 					objective: `Find every case of this: ${task}`,
 					constraints: [
 						method,
@@ -63,6 +64,7 @@ export const sweep = {
 			await flow.parallel(fresh, async ({ where, what, why }) => {
 				const second = await flow.agent({
 					role,
+					label: what,
 					objective: `Try to disprove the finding at ${place(where)}.\n\nIt should be a case of: ${task}`,
 					evidence: [{ label: "The finding", text: `${where}: ${what}. ${why}` }],
 					output: verdict,

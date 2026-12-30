@@ -65,6 +65,8 @@ export class BoardView {
 		else if (cmd === "stream") {
 			const row = index.rows.find((r) => r.key === key);
 			if (row) state.expanded.set(key, !state.isOpen(index, row));
+		} else if (cmd === "done") {
+			if (!state.allDone.delete(key)) state.allDone.add(key);
 		} else if (cmd === "clear-streams") state.clear();
 		else if (cmd === "expand-streams" || cmd === "collapse-streams") {
 			for (const row of state.visible(index)) state.expanded.set(row.key, cmd === "expand-streams");

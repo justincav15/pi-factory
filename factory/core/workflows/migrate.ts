@@ -19,8 +19,8 @@ const place = Type.Object({
 type Place = Static<typeof place>;
 const survey = Type.Object({ places: Type.Array(place) });
 const methods = [
-	"Search for the names, imports and patterns involved.",
-	"Follow callers and configuration to places a text search would miss.",
+	["By name", "Search for the names, imports and patterns involved."],
+	["By calls", "Follow callers and configuration to places a text search would miss."],
 ];
 
 /** Places that share a file become one, so no two workers edit the same file. */
@@ -85,6 +85,7 @@ export const migrate = {
 				place,
 				result: await flow.agent({
 					role,
+					label: place.name,
 					objective: `${task}\n\nApply it to ${place.name}.`,
 					scope: place.files,
 					inputs: [patch],
@@ -137,9 +138,10 @@ function noted({ note }: Place) {
 async function findPlaces(flow: WorkflowRun, task: string) {
 	flow.step("Finding every place");
 	const { scope } = flow.run.assignment;
-	const searches = await flow.parallel(methods, (method) =>
+	const searches = await flow.parallel(methods, ([label, method]) =>
 		flow.agent({
 			role: "scout",
+			label,
 			workspace: "read",
 			objective: `List every place that needs this change. Do not change anything.\n${task}`,
 			constraints: [method, ...(scope ? [`Look only in ${scope.join(", ")}.`] : [])],
@@ -169,6 +171,7 @@ async function proveExample(flow: WorkflowRun, { task, check, role, first, other
 		flow.step(`Doing ${first.name} as the example`);
 		const attempt = await flow.agent({
 			role,
+			label: first.name,
 			objective: `${task}\n\nApply it to ${first.name}.`,
 			scope: first.files,
 			constraints: [

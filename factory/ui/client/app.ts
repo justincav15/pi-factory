@@ -1,12 +1,14 @@
 // Keep navigation, drafts and focus local while the server owns all Factory state.
 
-import { activity, tree } from "./board.ts";
+import { activity } from "./activity.ts";
 import { BoardView } from "./board-view.ts";
 import { action, cost, h, type Icon, icon, money, pending, type Snapshot } from "./common.ts";
-import { chat, drawer, history, inspector, log, search } from "./details.ts";
+import { chat, drawer, history, inspector, kindOf, log } from "./details.ts";
 import { inbox } from "./inbox.ts";
 import { RoleEditor } from "./roles.ts";
+import { search } from "./search.ts";
 import { Strata } from "./strata.ts";
+import { tree } from "./tree.ts";
 
 const get = (id: string) => document.getElementById(id)!;
 const panel = get("drawer") as HTMLDialogElement;
@@ -42,14 +44,6 @@ let pendingEdit: { operation: string; id: string; revision: number; text: string
 let stack: string[] = [];
 const cache = new Map<string, string>();
 const folds = new Map<string, boolean>();
-main.addEventListener(
-	"toggle",
-	(event) => {
-		const el = event.target;
-		if (el instanceof HTMLDetailsElement && el.dataset.fold && el.isConnected) folds.set(el.dataset.fold, el.open);
-	},
-	true,
-);
 matchMedia("(min-width:821px)").addEventListener("change", (e) => {
 	folds.set("agents", e.matches);
 	const roster = main.querySelector<HTMLDetailsElement>(".people");
@@ -80,25 +74,24 @@ function confirmAction(label: string, description: string, cmd: string, key = ""
 		h`<h2 id="popup-title">${label}</h2><p>${description}</p><div class="row end">${action("close-popup", "Go back")}${action(cmd, label, undefined, key, "btn primary")}</div>`,
 	);
 }
-const nav: [string, string, Icon][] = [
-	["board", "Work board", "board"],
-	["inbox", "Decision inbox", "inbox"],
-	["chat", "Lead conversation", "chat"],
-	["tree", "Agent tree", "tree"],
-	["activity", "Activity", "chart"],
-	["strata", "Strata", "strata"],
-	["history", "Session history", "history"],
-	["roles", "Configure roles", "settings"],
+const nav: [string, string, string, Icon][] = [
+	["board", "Work board", "Board", "board"],
+	["inbox", "Decision inbox", "Decisions", "inbox"],
+	["chat", "Lead conversation", "Chat", "chat"],
+	["tree", "Agent tree", "Agents", "tree"],
+	["activity", "Activity", "Activity", "chart"],
+	["strata", "Strata", "Strata", "strata"],
+	["history", "Session history", "History", "history"],
+	["roles", "Configure roles", "Roles", "settings"],
 ];
 const searchShortcut = navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K";
 function chrome() {
 	const count = pending(s).length;
-	const rail = h`<button class="logo" data-cmd="board" title="Pi Factory" aria-label="Pi Factory"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M4 9 16 2l12 7-12 7zm0 4 12 7 12-7v5l-12 7-12-7zm0 9 9 5v4l-9-5z"/></svg></button>
-	${nav.map(([cmd, label, ico], i) => h`${i === 6 && h`<div class="spacer"></div>`}<button class="nav-item ${view === cmd ? "selected" : ""}" aria-label="${label}" title="${label}" data-cmd="${cmd}">${icon(ico, 20)}${cmd === "inbox" && count > 0 && h`<b>${count}</b>`}</button>`)}`;
-	if (get("rail").dataset.count !== String(count) + view) {
-		get("rail").innerHTML = rail.value;
-		get("rail").dataset.count = String(count) + view;
-	}
+	paint(
+		get("rail"),
+		h`<button class="logo" data-cmd="board" title="Pi Factory" aria-label="Pi Factory"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M4 9 16 2l12 7-12 7zm0 4 12 7 12-7v5l-12 7-12-7zm0 9 9 5v4l-9-5z"/></svg></button>
+	${nav.map(([cmd, label, short, ico], i) => h`${i === 6 && h`<div class="spacer"></div>`}<button class="nav-item ${view === cmd && "selected"}" aria-label="${label}" title="${label}" data-cmd="${cmd}">${icon(ico, 20)}<span>${short}</span>${cmd === "inbox" && count > 0 && h`<b>${count}</b>`}</button>`)}`,
+	);
 	paint(
 		get("bar"),
 		h`<b>Pi Factory</b><span class="divider"></span><button data-cmd="history" class="project" title="${s.cwd}">${icon("folder", 16)}<span>${s.project}</span>${icon("down", 13)}</button>
@@ -179,7 +172,7 @@ function render(force = false) {
 		board.paint(main, s, paint);
 		if (panel.open) board.highlight(main, s, stack.at(-1));
 	}
-	if (view === "tree") paint(main, tree(s));
+	if (view === "tree") paint(main, tree(s, folds));
 	if (view === "activity") paint(main, activity(s, filter));
 	if (view === "inbox") paint(main, inbox(s, selected, resolved, choices));
 	if (view === "strata" && force) paint(main, strata.view(s), true);
@@ -191,15 +184,7 @@ function drawPanel() {
 	if (!key) return;
 	if (key === "chat") paint(panel, chat(s));
 	else if (key === "history" || key.startsWith("trace/")) return;
-	else
-		paint(
-			panel,
-			drawer(
-				s.artifacts.some((a) => a.key === key) ? "Evidence" : "Inspector",
-				inspector(s, key, cache.get(key)),
-				stack.length > 1,
-			),
-		);
+	else paint(panel, drawer(kindOf(s, key), inspector(s, key, cache.get(key)), stack.length > 1));
 }
 panel.addEventListener("close", () => board.highlight(main, s));
 async function show(key: string) {
@@ -243,6 +228,15 @@ function focusComposer() {
 	const el = (panel.open ? panel : main).querySelector<HTMLTextAreaElement>("[data-draft=prompt]");
 	el?.focus();
 	if (el) el.selectionStart = el.selectionEnd = el.value.length;
+}
+/** Open or close finished agents in the tree. The button stays under the pointer while the tree around it moves. */
+function toggleBranch(id: string) {
+	const find = () => main.querySelector<HTMLElement>(`[data-cmd=branch][data-key="${CSS.escape(id)}"]`);
+	const before = find()?.getBoundingClientRect();
+	folds.set(`tree-${id}`, find()?.ariaExpanded !== "true");
+	render();
+	const after = find()?.getBoundingClientRect();
+	if (before && after) main.querySelector(".tree")?.scrollBy(after.left - before.left, after.top - before.top);
 }
 let refreshId = 0;
 async function refresh() {
@@ -352,6 +346,7 @@ async function route(cmd: string, key: string) {
 		await strata.go(s, cmd.slice(4), key);
 		render(true);
 	} else if (["board", "tree", "activity"].includes(cmd)) navigate(cmd);
+	else if (cmd === "branch") toggleBranch(key);
 	else if (cmd === "inbox" || cmd === "resolved" || cmd === "decision") {
 		const item = s.decisions.find((d) => d.id === key);
 		resolved = cmd === "resolved" || !!item?.answer || !!item?.dismissed;
@@ -411,17 +406,18 @@ async function route(cmd: string, key: string) {
 		await refresh();
 	} else if (cmd === "cancel")
 		confirmAction(
-			"Cancel work",
-			"Stop this item and its running descendants? Already accepted changes remain.",
+			"Stop this work",
+			"Every agent under it stops too. Changes that were already accepted stay.",
 			"stop",
 			key,
 		);
 	else if (cmd === "stop" || cmd === "abort") {
 		await command(cmd === "stop" ? "cancel" : "abort", key);
 		notify("Stop requested.");
-	} else if (cmd === "role" || cmd === "roles") {
+	} else if (cmd === "role" || cmd === "roles" || cmd === "team-settings") {
 		if (!editor) editor = new RoleEditor(await api("settings"));
-		if (key && editor.names().includes(key)) editor.name = key;
+		if (cmd === "team-settings") editor.team = true;
+		else if (editor.names().includes(key)) editor.select(key);
 		navigate("roles");
 	} else if (cmd === "hybrid")
 		confirmAction(
@@ -514,9 +510,21 @@ async function submit(form: HTMLFormElement) {
 	} else notify("Guidance sent.");
 	await refresh();
 }
+/** Remember a choice on the click. The toggle event comes later, and a live update can repaint in between. */
+function remember(section: HTMLDetailsElement) {
+	const opening = !section.open;
+	if (section.dataset.fold) folds.set(section.dataset.fold, opening);
+	if (opening && section.matches(".steer"))
+		requestAnimationFrame(() => panel.querySelector<HTMLElement>(".steer textarea")?.focus());
+}
 document.addEventListener("click", (e) => {
-	const el = (e.target as Element).closest<HTMLElement>("[data-cmd]");
+	const target = e.target as Element;
+	const el = target.closest<HTMLElement>("[data-cmd]");
 	if (el) void route(el.dataset.cmd!, el.dataset.key ?? "").catch(notify);
+	else {
+		const section = target.closest("summary")?.parentElement;
+		if (section instanceof HTMLDetailsElement) remember(section);
+	}
 });
 document.addEventListener("input", (e) => {
 	const el = e.target as HTMLInputElement;

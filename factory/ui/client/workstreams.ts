@@ -25,7 +25,11 @@ export interface BoardItem {
 	job?: string;
 	decision?: Decision;
 	runs: Run[];
+	/** When it finished, for ordering the Done lane. */
+	ended: number;
 }
+/** Finished cards a stream shows before the rest fold away. */
+export const doneShown = 3;
 
 function dependencies(s: Snapshot) {
 	const decisions = new Map<string, Decision>();
@@ -139,6 +143,7 @@ export function indexBoard(s: Snapshot) {
 			runs,
 			decision: index.decisions.get(w.id),
 			lane: laneFor(s, w, runs, index),
+			ended: w.updated,
 		});
 	}
 	// Standalone subtrees share one card, including when its owner forwards a decision.
@@ -158,7 +163,7 @@ export function indexBoard(s: Snapshot) {
 			const root = unboundById.get(q.run);
 			return root ? subtree(root) : [];
 		});
-		items.push({ id: decision.id, decision, lane: 3, runs });
+		items.push({ id: decision.id, decision, lane: 3, runs, ended: 0 });
 	}
 	for (const r of unbound) {
 		if (r.parent !== "lead" || forwarded.has(r.id)) continue;
@@ -170,7 +175,7 @@ export function indexBoard(s: Snapshot) {
 					: active(r) && r.status !== "queued"
 						? 1
 						: 0;
-		items.push({ id: r.id, job: r.job, lane, runs: subtree(r) });
+		items.push({ id: r.id, job: r.job, lane, runs: subtree(r), ended: r.ended ?? 0 });
 	}
 	const groups = Map.groupBy(items, (i) =>
 		i.work?.workstream ? `named:${i.work.workstream}` : i.job ? `job:${i.job}` : "general",
@@ -199,6 +204,8 @@ export class BoardState {
 	filter = "";
 	activity = false;
 	readonly expanded = new Map<string, boolean>();
+	/** Streams that show every finished card. */
+	readonly allDone = new Set<string>();
 	private snapshot?: Snapshot;
 	private index?: BoardIndex;
 
@@ -222,6 +229,13 @@ export class BoardState {
 		);
 	}
 
+	/** Newest first. A search shows them all, because the match may be an old one. */
+	finished(row: Stream) {
+		const done = row.items.filter((item) => item.lane === 4).reverse();
+		done.sort((a, b) => b.ended - a.ended);
+		return this.query || this.allDone.has(row.key) ? done : done.slice(0, doneShown);
+	}
+
 	clear() {
 		this.team = this.query = this.filter = "";
 	}
@@ -231,6 +245,9 @@ export class BoardState {
 		if (!target) return;
 		if (!this.visible(index).includes(target.row)) this.clear();
 		this.expanded.set(target.row.key, true);
+		// A finished card can sit behind the newest few.
+		const done = target.row.items.find((item) => item.id === target.card)?.lane === 4;
+		if (done && !this.finished(target.row).some((item) => item.id === target.card)) this.allDone.add(target.row.key);
 		return target;
 	}
 }

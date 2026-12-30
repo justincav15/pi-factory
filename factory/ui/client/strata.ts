@@ -1,5 +1,5 @@
 // On-demand context, revision and citation reader. A refresh of the board never replaces a memory draft.
-import { action, date, h, type Icon, icon, type Snapshot, title } from "./common.ts";
+import { action, date, fold, h, type Icon, icon, type Snapshot, title } from "./common.ts";
 
 type Item = {
 	id: string;
@@ -66,7 +66,8 @@ const stateText = (item: Item) =>
 		? `Chat ${item.session.slice(0, 8)}`
 		: `${item.personal ? "Personal" : "Project"} · ${item.status} · v${item.revision}`;
 function block(label: string, text: string, path?: string) {
-	return h`<details class="prompt-block" data-fold="prompt-${path ?? label}"><summary>${icon("right", 14)}<span>${label}</span><small>${text.length.toLocaleString()} chars</small></summary>${path && h`<small>${path}</small>`}<pre>${text}</pre></details>`;
+	const size = `${text.length.toLocaleString()} chars`;
+	return fold(`prompt-${path ?? label}`, label, size, h`${path && h`<small>${path}</small>`}<pre>${text}</pre>`);
 }
 function marked(text: string, query: string) {
 	const words = query.match(/[\p{L}\p{N}_]+/gu)?.slice(0, 12);

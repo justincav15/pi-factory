@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { agentResult, LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
-import { activity, board } from "../ui/client/board.ts";
+import { activity } from "../ui/client/activity.ts";
+import { board } from "../ui/client/board.ts";
 import { BoardView } from "../ui/client/board-view.ts";
 import { BoardState } from "../ui/client/workstreams.ts";
 import { snapshot } from "../ui/projection.ts";
@@ -111,7 +112,16 @@ test("50 streams expose counts and search without building 250 hidden cards", { 
 		view.change(data, "clear-streams", "");
 		assert.equal(html().match(/data-card=/g)?.length, 5);
 		view.change(data, "expand-streams", "");
+		// One stream has five finished tasks. It shows three until someone asks for the rest.
+		assert.equal(html().match(/data-card=/g)?.length, 248);
+		assert.match(html(), /data-cmd="done" data-key="named:Stream 2" aria-expanded="false">2 more done/);
+		view.change(data, "done", "named:Stream 2");
 		assert.equal(html().match(/data-card=/g)?.length, 250);
+		view.change(data, "done", "named:Stream 2");
+		const card = (id: string) => html().includes(`data-card="${id}"`);
+		assert.deepEqual(ids.slice(10, 15).map(card), [false, false, true, true, true]);
+		assert.equal(state.reveal(index, ids[10])?.card, ids[10]);
+		assert.ok(card(ids[10]));
 		view.change(data, "collapse-streams", "");
 		assert.doesNotMatch(html(), /data-card=/);
 		view.change(data, "live-strip", "");

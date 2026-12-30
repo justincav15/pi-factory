@@ -19,9 +19,9 @@ const trial = Type.Object({
 	evidence: Type.String({ description: "What you ran and what it showed." }),
 });
 const sources = [
-	"Read the failing code path and everything it calls.",
-	"Look at what changed recently, using git log, git blame and git diff.",
-	"Look outside the code path: configuration, data, environment, timing and the tests themselves.",
+	["Code", "Read the failing code path and everything it calls."],
+	["History", "Look at what changed recently, using git log, git blame and git diff."],
+	["Surroundings", "Look outside the code path: configuration, data, environment, timing and the tests themselves."],
 ];
 
 export const diagnose = {
@@ -41,9 +41,10 @@ export const diagnose = {
 			else seen.push(printed(check, output, 4000));
 		}
 		flow.step("Collecting possible causes");
-		const ideas = await flow.parallel(sources, (source) =>
+		const ideas = await flow.parallel(sources, ([label, source]) =>
 			flow.agent({
 				role,
+				label,
 				objective: `Propose the likeliest causes of a problem. ${source}\n\n${problem}`,
 				constraints: ["Name causes, not fixes. Two or three with evidence beat a long list."],
 				evidence: seen,
@@ -70,6 +71,7 @@ export const diagnose = {
 		await flow.parallel(list.slice(0, maxTested), async ({ cause, evidence, experiment }, i) => {
 			const test = await flow.agent({
 				role,
+				label: cause,
 				objective: `Try to rule out possible cause ${i + 1} with an experiment.\n\n${problem}`,
 				constraints: ["Confirm it only if removing the cause removes the problem."],
 				evidence: [

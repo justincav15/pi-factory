@@ -14,8 +14,8 @@ const sabotage = Type.Object({
 	how: Type.String({ description: "What is wrong, with an input that shows it." }),
 });
 const angles = [
-	"Get an edge case, a boundary or an error path wrong.",
-	"Special-case the inputs the tests use, and leave the general behavior wrong.",
+	["Edge case", "Get an edge case, a boundary or an error path wrong."],
+	["Special case", "Special-case the inputs the tests use, and leave the general behavior wrong."],
 ];
 
 export const write_tests = {
@@ -56,9 +56,10 @@ export const write_tests = {
 			}
 
 			flow.step("Trying to get wrong code past them");
-			const tries = await flow.parallel(angles, async (angle) => {
+			const tries = await flow.parallel(angles, async ([label, angle]) => {
 				const attempt = await flow.agent({
 					role,
+					label,
 					objective: `Show that these tests are too weak. Change the code so that they pass while this behavior is still wrong:\n${task}`,
 					constraints: [
 						`The tests run with: ${command}`,

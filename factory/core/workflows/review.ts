@@ -12,14 +12,20 @@ const concern = Type.Object({
 });
 const concerns = Type.Object({ concerns: Type.Array(concern) });
 const patchAngles = [
-	"Find behavior it gets wrong. Prove each case with a command that fails in your copy, adding a test there if you need one.",
-	"Compare it with AGENTS.md, the original requirements and nearby code. Cite the exact rule each time.",
-	"Compare the tests before and after. Look for removed, skipped or weakened checks, and changed behavior that no test covers.",
+	[
+		"Behavior",
+		"Find behavior it gets wrong. Prove each case with a command that fails in your copy, adding a test there if you need one.",
+	],
+	["Rules", "Compare it with AGENTS.md, the original requirements and nearby code. Cite the exact rule each time."],
+	[
+		"Tests",
+		"Compare the tests before and after. Look for removed, skipped or weakened checks, and changed behavior that no test covers.",
+	],
 ];
 const planAngles = [
-	"Find a realistic case where following it gives the wrong result. Prove it in your copy if you can.",
-	"Compare it with AGENTS.md, the original requirements and the current code. Cite each contradiction.",
-	"Find decisions it leaves open, hidden dependencies, and acceptance criteria nobody could check.",
+	["Outcome", "Find a realistic case where following it gives the wrong result. Prove it in your copy if you can."],
+	["Rules", "Compare it with AGENTS.md, the original requirements and the current code. Cite each contradiction."],
+	["Gaps", "Find decisions it leaves open, hidden dependencies, and acceptance criteria nobody could check."],
 ];
 
 export const review = {
@@ -30,11 +36,15 @@ export const review = {
 	roles: ["fastReviewer", "reviewer"],
 	workspace: "snapshot",
 	async run(flow, { target, task, role }) {
-		const angles = [...(flow.kind(target) === "patch" ? patchAngles : planAngles), ...(task ? [task] : [])];
+		const angles = [
+			...(flow.kind(target) === "patch" ? patchAngles : planAngles),
+			...(task ? [["Request", task]] : []),
+		];
 		flow.step("Looking for problems");
-		const reviews = await flow.parallel(angles, (angle) =>
+		const reviews = await flow.parallel(angles, ([label, angle]) =>
 			flow.agent({
 				role,
+				label,
 				objective: `Review ${target}. ${angle}`,
 				constraints: ["Report only problems you can point at. An empty list is a good answer."],
 				output: concerns,
@@ -61,6 +71,7 @@ export const review = {
 			const failure = run && !run.passed && !inconclusive(run) ? run : undefined;
 			const second = await flow.agent({
 				role,
+				label: title,
 				objective: `Try to disprove concern ${i + 1} about ${target}.`,
 				constraints: failure
 					? [

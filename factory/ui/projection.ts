@@ -4,7 +4,7 @@ import { basename, join, sep } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type AgentSessionEvent, parseSessionEntries, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { worktreeInfo } from "../core/cleanup.ts";
-import { artifactRef, currentInputs, LEAD } from "../core/contracts.ts";
+import { artifactRef, currentInputs, LEAD, type Run } from "../core/contracts.ts";
 import type { Factory } from "../core/factory.ts";
 import { overlaps } from "../core/impact.ts";
 import { reportTotals } from "../core/report.ts";
@@ -154,8 +154,12 @@ export function snapshot(
 			scope: run.assignment.scope,
 			inputs: currentInputs(run),
 			guidance: [...(run.assignment.decisions ?? []), ...(run.assignment.constraints ?? [])],
+			references: run.assignment.references,
+			escalateIf: run.assignment.escalateIf,
+			// The agent's activity has the full text. Keep every refresh small.
+			notes: run.assignment.evidence?.map(({ label, text }) => ({ label, text: brief(text) })),
 			acceptance: run.assignment.acceptance,
-			objective: run.assignment.objective,
+			...described(run),
 			check: run.check,
 			preview: live.get(run.id),
 			trace: !!run.trace,
@@ -220,3 +224,12 @@ export function snapshot(
 	};
 }
 export type Snapshot = ReturnType<typeof snapshot>;
+
+/** A line that tells this agent apart, and the full objective when it says more. */
+function described({ assignment: { objective, label } }: Run) {
+	const headline = objective.split(/\n\s*\n/)[0].replace(/\s+/g, " ");
+	return {
+		objective: label ? `${label}: ${headline}` : headline,
+		goal: headline === objective ? undefined : brief(objective, 4000),
+	};
+}

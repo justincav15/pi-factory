@@ -107,6 +107,25 @@ export function bot(role: string) {
 	return h`<span class="bot b${n}" aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="currentColor" d="${shapes[n]}"/><path stroke="currentColor" stroke-width="2" fill="none" d="${["M8 6V2M16 6V2", "M2 11v5M22 11v5", "M12 6V2", "M7 20v2M17 20v2M12 6V3", "M12 3v3", "M7 6V3M17 6V3", "M7 3h10"][n]}"/><path d="M9 11v3M15 11v3" stroke="#171920" stroke-linecap="round" stroke-width="2.6"/></svg></span>`;
 }
 export const active = (r: Run) => ["running", "waiting", "queued"].includes(r.status);
+export const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+/** What an agent is doing or what became of it, in one word for every screen. Only a question leaves it waiting. */
+export function standing(r: Run) {
+	if (r.integrated) return "kept";
+	if (r.unused) return "unused";
+	if (r.status === "cancelled" || r.status === "interrupted") return "stopped";
+	return r.status === "waiting" && !r.question ? "coordinating" : r.status;
+}
+/** How many agents there are and what became of them, in the same words on every screen. */
+export function tally(runs: Run[]) {
+	const states = Map.groupBy(runs, standing);
+	const parts = ["running", "coordinating", "queued", "waiting", "failed", "stopped", "kept"].flatMap((name) => {
+		const count = states.get(name)?.length;
+		if (!count) return [];
+		const text = runs.length > 1 ? `${count} ${name}` : name;
+		return h`, ${name === "failed" || name === "waiting" ? h`<span class="${name}">${text}</span>` : text}`;
+	});
+	return h`${plural(runs.length, "agent")}${parts}`;
+}
 export const pending = (s: Snapshot) => s.decisions.filter((d) => !d.answer && !d.dismissed);
 export const money = (value: number, priced = true) =>
 	!priced && !value ? "—" : `${priced ? "" : "≥"}$${value.toFixed(value && value < 0.01 ? 4 : 2)}`;
@@ -122,6 +141,10 @@ export function duration(ms: number) {
 }
 export function status(value: string) {
 	return h`<span class="status ${value}"><i></i>${title(value)}</span>`;
+}
+/** The one expandable section. Its closed row says what is inside, so nobody has to open it to find out. */
+export function fold(key: string, label: unknown, hint: unknown, body: unknown, open = false) {
+	return h`<details class="fold" data-fold="${key}" ${open && "open"}><summary>${icon("right", 14)}<span>${label}</span>${hint && h`<small>${hint}</small>`}</summary><div class="fold-body">${body}</div></details>`;
 }
 export const sessionRole = (s: Snapshot, name: string) => s.roles.find((r) => r.name === name);
 export const inspect = (key: string, label: string, ico: Icon = "right") =>

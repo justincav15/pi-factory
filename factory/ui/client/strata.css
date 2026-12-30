@@ -16,11 +16,7 @@
 .context-body .row small{margin-bottom:8px}
 .context-body form .row{margin-top:12px}
 .context-mode{margin:10px 0 20px}
-.prompt-block{padding:4px 0}
-.prompt-block summary{cursor:pointer;list-style:none;display:flex;gap:9px;align-items:center;color:var(--soft);font-size:13px;background:var(--layer);border:1px solid var(--line);border-radius:8px;padding:10px}
-.prompt-block[open] svg{transform:rotate(90deg)}
-.prompt-block summary small{margin-left:auto;white-space:nowrap}
-.prompt-block>small{margin:10px 0}
+.context-body .fold pre{margin-bottom:0}
 .memory-text{font:inherit;font-size:13px;background:#1b1c20}
 .memory-list{padding:0;gap:0;background:var(--bg)}
 .memory-list form,.pages{display:flex;padding:12px;align-items:center;gap:5px}

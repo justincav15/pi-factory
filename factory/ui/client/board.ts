@@ -3,26 +3,25 @@ import {
 	action,
 	active,
 	bot,
-	date,
 	duration,
 	h,
 	icon,
 	money,
-	num,
 	pending,
 	type Run,
 	type Snapshot,
 	sessionRole,
+	standing,
 	status,
 	title,
 	type Work,
 } from "./common.ts";
-import { performance } from "./performance.ts";
 import {
 	type BoardIndex,
 	type BoardItem,
 	BoardState,
 	changedInputs,
+	doneShown,
 	lanes,
 	type Stream,
 	streamFilters,
@@ -46,7 +45,7 @@ function captionFor(index: BoardIndex, w: Work, item: BoardItem, owner?: Run) {
 	if (w.stale) return "Check needs updating";
 	if (owner && active(owner)) return owner.workflow?.step ?? owner.objective;
 	if (owner?.status === "cancelled" && owner.stale.length) return "Inputs changed · awaiting reassignment";
-	if (owner && ["interrupted", "failed", "cancelled"].includes(owner.status)) return `Assignment ${owner.status}`;
+	if (owner && ["interrupted", "failed", "cancelled"].includes(owner.status)) return `Agent ${standing(owner)}`;
 	return item.lane === 2 ? "Verifying changes" : (w.schedulingNote ?? "Ready for the lead");
 }
 
@@ -74,7 +73,7 @@ function teamList(s: Snapshot, runs: Run[], team: string) {
 	);
 	function member(run: Run): ReturnType<typeof h> {
 		const children = byParent.get(run.id);
-		const row = h`<button class="person" data-cmd="inspect" data-key="${run.id}" title="${run.objective} · ${run.model} · ${title(run.status)}">${bot(run.profile)}<span>${title(run.profile)}<small>${run.workflow?.step ?? run.objective}</small></span><i class="dot ${run.status}" role="img" aria-label="${title(run.status)}"></i></button>`;
+		const row = h`<button class="person" data-cmd="inspect" data-key="${run.id}" title="${run.objective} · ${run.model} · ${title(standing(run))}">${bot(run.profile)}<span>${title(run.profile)}<small>${run.workflow?.step ?? run.objective}</small></span><i class="dot ${standing(run)}" role="img" aria-label="${title(standing(run))}"></i></button>`;
 		return children
 			? h`<details class="family" data-fold="run-${run.id}" open><summary>${icon("right", 13)}${row}</summary><div>${children.map(member)}</div></details>`
 			: row;
@@ -87,8 +86,7 @@ function teamList(s: Snapshot, runs: Run[], team: string) {
 		idle.length > 0 &&
 		h`<details class="available" data-fold="idle"><summary>${icon("right", 13)} Available roles <small>${idle.length}</small></summary>
  ${idle.map((r) => h`<button class="person" data-cmd="role" data-key="${r.name}">${bot(r.name)}<span>${title(r.name)}<small>${r.purpose ?? r.model.split("/").at(-1)}</small></span></button>`)}</details>`
- }</div></details>
- ${action("roles", "Configure roles", "settings", "", "quiet")}</aside>`;
+ }</div></details></aside>`;
 }
 function card(index: BoardIndex, item: BoardItem) {
 	const { work, decision, runs, lane, id } = item;
@@ -153,8 +151,16 @@ function laneCount(count: number, i: number) {
 	${count ? h`<span class="count-label">${icon(glyph, 13)}${label}</span><b>${count}</b>` : "–"}</span>`;
 }
 
-function streamRow(index: BoardIndex, row: Stream, open: boolean) {
+/** Finished cards pile up. The newest few show what just landed, and one button brings back the rest. */
+function finishedCards(index: BoardIndex, state: BoardState, row: Stream) {
+	const cards = state.finished(row);
+	const extra = row.counts[4] - doneShown;
+	return h`${cards.map((item) => card(index, item))}${extra > 0 && !state.query && h`<button class="more-done" data-cmd="done" data-key="${row.key}" aria-expanded="${String(cards.length > doneShown)}">${cards.length > doneShown ? "Show fewer" : `${extra} more done`}</button>`}`;
+}
+
+function streamRow(index: BoardIndex, state: BoardState, row: Stream) {
 	const { key, name, counts, items, jobs } = row;
+	const open = state.isOpen(index, row);
 	const totals = lanes.map(([label], i) => `${counts[i]} ${label}`).join(", ");
 	return h`<section class="stream" data-stream="${key}">
 	<div class="stream-heading">
@@ -172,7 +178,7 @@ function streamRow(index: BoardIndex, row: Stream, open: boolean) {
 	${lanes.map(
 		([label, ico], i) => h`<div class="cards lane${i} ${counts[i] ? "filled" : "vacant"}">
 	<span class="card-lane">${icon(ico, 14)}${label}${counts[i] > 1 && h`<small>${counts[i]}</small>`}</span>
-	${items.filter((item) => item.lane === i).map((item) => card(index, item))}
+	${i === 4 ? finishedCards(index, state, row) : items.filter((item) => item.lane === i).map((item) => card(index, item))}
 	</div>`,
 	)}
 	</div>`
@@ -186,7 +192,7 @@ function streams(index: BoardIndex, state: BoardState, rows: Stream[], busy: boo
 	<h2 class="stream-total" aria-live="polite">Workstreams <small>${rows.length === index.rows.length ? rows.length : `${rows.length} of ${index.rows.length}`}</small></h2>
 	${lanes.map(([label, ico], i) => h`<h2 class="lane${i}">${icon(ico, 15)}${label}<small>${totals[i]}</small></h2>`)}
 	</div>
-	${rows.map((row) => streamRow(index, row, state.isOpen(index, row)))}
+	${rows.map((row) => streamRow(index, state, row))}
 	${!rows.length && h`<div class="no-streams">${index.rows.length ? h`${icon("search", 24)}<p>No matching workstreams.</p>${action("clear-streams", "Clear filters")}` : busy ? "The lead is planning the work…" : "No tasks yet."}</div>`}</div>`;
 }
 
@@ -206,7 +212,7 @@ function filters(s: Snapshot, state: BoardState, rows: Stream[], index: BoardInd
 }
 function preview(r: Run) {
 	return h`<button class="monitor" data-cmd="inspect" data-key="${r.id}">
-	<span class="row">${bot(r.profile)}<b>${title(r.profile)}</b><small>${status(r.status)}</small></span>
+	<span class="row">${bot(r.profile)}<b>${title(r.profile)}</b><small>${status(standing(r))}</small></span>
 	<span class="mono">${icon("terminal", 14)} ${r.preview?.label ?? r.workspace} · ${r.id.slice(4, 8)}</span>
 	<code>${r.question?.question ?? (r.ended ? r.summary : (r.preview?.text ?? r.workflow?.step)) ?? r.objective}</code>
 	<span class="row fine">${r.model.split("/").at(-1)}<small>${duration(r.elapsedMs)} · ${money(r.cost, r.priced)}</small></span>
@@ -260,7 +266,7 @@ export function board(s: Snapshot, view: BoardState | string, parts?: Map<string
 		h`<div class="page-title"><h1>Work board</h1>
 	${index.total > 1 && h`<span class="workload">${!index.compact && h`${index.rows.length} ${index.rows.length === 1 ? "stream" : "streams"} · `}${index.total} items</span>`}
 	<div class="spacer"></div>
-	<button class="btn ${decisions ? "attention" : ""}" data-cmd="inbox">${icon("inbox", 16)} Decisions <b>${decisions}</b></button>
+	${decisions > 0 && h`<button class="btn attention" data-cmd="inbox">${icon("inbox", 16)} Decisions <b>${decisions}</b></button>`}
 	${action("new", "New task", "plus", "", "btn primary")}</div>`,
 	)}
 	${part("roster", teamList(s, runs, state.team))}
@@ -277,43 +283,4 @@ export function board(s: Snapshot, view: BoardState | string, parts?: Map<string
 	${part("composer", composer(s))}`
 	}
 	</section></div></div>`;
-}
-
-export function tree(s: Snapshot) {
-	const byParent = Map.groupBy(s.runs, (r) => r.parent);
-	function branch(id: string, r?: Run): ReturnType<typeof h> {
-		const children = byParent.get(id) ?? [];
-		const role = r?.profile ?? "lead";
-		return h`<li><button class="node" data-cmd="${r ? "inspect" : "chat"}" data-key="${id}"><span class="row">${bot(role)}<b>${title(role)}</b>${status(r?.status ?? (s.busy ? "running" : "ready"))}</span>
-		<span>${r?.objective ?? s.chat.find((c) => c.label === "you")?.text ?? "Coordinates the team"}</span>
-		<small>${r?.model ?? sessionRole(s, "lead")?.model} · ${money(r?.cost ?? s.lead.cost, r?.priced ?? s.metrics.leadPriced)}</small></button>
-		${children.length > 0 && h`<ul>${children.map((child) => branch(child.id, child))}</ul>`}</li>`;
-	}
-	return h`<div class="page-title"><h1>Agent tree</h1><span class="fine">${s.runs.length} assignments</span></div><div class="tree" data-scroll="tree"><ul>${branch("lead")}</ul></div>`;
-}
-export function activity(s: Snapshot, filter: string) {
-	const runs = [...s.runs].reverse();
-	const shown = runs.filter((r) => !filter || r.status === filter);
-	const start = s.series.at(0)?.time ?? Date.now();
-	const end = Math.max(start + 1, runs.some(active) ? Date.now() : (s.series.at(-1)?.time ?? start));
-	const max = Math.max(1, s.peak);
-	let count = 0,
-		index = 0;
-	const bars = Array.from({ length: 80 }, (_, i) => {
-		let peak = count;
-		while (index < s.series.length && s.series[index].time <= start + ((end - start) * (i + 1)) / 80) {
-			count = s.series[index++].count;
-			peak = Math.max(peak, count);
-		}
-		const height = Math.round((82 * peak) / max);
-		return h`<rect x="${i * 10}" y="${84 - height}" width="7" height="${Math.max(2, height)}" rx="1"><title>${peak} running</title></rect>`;
-	});
-	return h`<div class="page-title"><h1>Activity</h1><span class="fine">Current chat</span><div class="spacer"></div>${action("metrics", "Export JSON", "download")}</div><div class="scroll-pad" data-scroll="activity">
-	${performance(s)}
-	<section class="chart"><div class="row"><h2>Concurrent agents</h2><small>${runs.filter((r) => r.status === "running").length} running · ${runs.filter((r) => r.status === "queued").length} queued · ${s.peak} peak${s.limit ? ` · ${s.limit} slots` : ""}</small></div><svg viewBox="0 0 800 88" preserveAspectRatio="none" role="img" aria-label="Peak concurrent agents per interval">${bars}</svg><div class="row fine">${date(start)}<div class="spacer"></div>${date(end)}</div></section>
-	<div class="row"><h2>Runs</h2><small>${shown.length} of ${runs.length}</small><div class="spacer"></div><select id="filter" aria-label="Run status">${["", ...new Set(runs.map((r) => r.status))].map((f) => h`<option value="${f}" ${filter === f && "selected"}>${title(f) || "All statuses"}</option>`)}</select></div>
-	<div class="matrix">${shown.map((r) => h`<button class="cell ${r.status}" title="${r.objective} · ${r.status}" aria-label="${r.objective}" data-cmd="inspect" data-key="${r.id}"></button>`)}</div>
-	${shown.map((r) => h`<button class="run-row" data-cmd="inspect" data-key="${r.id}">${bot(r.profile)}<span>${r.objective}<small>${title(r.profile)} · ${r.model}</small></span>${status(r.status)}<small>${duration(r.elapsedMs)}</small><small>${num(r.tokens)} tokens</small><small>${money(r.cost, r.priced)}</small></button>`)}
-	${!shown.length && h`<p>No matching runs yet.</p>`}<p class="fine">Includes the lead and its descendants once each. Providers may omit pricing.</p>
-	</div>`;
 }

@@ -39,7 +39,8 @@ export const race = {
 			await flow.parallel(Array.from({ length: attempts }), async (_, i) => {
 				const opening = openings[(round * attempts + i) % openings.length];
 				const constraints = [...judged(check), opening, ...lessons];
-				const attempt = await flow.agent({ role, objective: task, constraints, evidence }, stop.signal);
+				const label = `Attempt ${round * attempts + i + 1}`;
+				const attempt = await flow.agent({ role, label, objective: task, constraints, evidence }, stop.signal);
 				tried.push(attempt);
 				// Judge one at a time, so an attempt that finishes second never costs another check.
 				await judge(async () => {

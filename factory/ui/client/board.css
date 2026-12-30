@@ -37,7 +37,6 @@
 .family>div .bot{width:23px;height:23px;border-radius:7px}
 .available{margin-top:8px;border-top:1px solid var(--line)}
 .available>summary{padding:14px 8px}
-.roster>.quiet{justify-content:flex-start;gap:10px;margin:12px;padding:10px}
 .workspace.empty{padding:0}
 .welcome,.tree{background:radial-gradient(#3d3e462e .9px,transparent .9px) 50% 50%/18px 18px}
 .welcome{display:grid;place-items:center;height:100%;overflow:auto;padding:24px}
@@ -156,6 +155,7 @@ form.composer:focus-within{border-color:#68729b;box-shadow:0 0 0 3px #9aabff0c}
 	height:126px;width:100%;min-width:0;padding:12px;overflow:hidden;
 	background:#202125;border:1px solid #303137;border-radius:10px;
 }
+.more-done{width:100%;min-height:34px;border:1px dashed #3a3c44;border-radius:9px;color:var(--soft);font-size:12.5px}
 .cards .task:hover,.monitor:hover,.node:hover{border-color:#4b4e58;background:#26272c}
 .cards .task:focus-visible{outline-offset:-2px}
 .cards .task.lane3{background:#29251f;border-color:#51402c}
@@ -197,7 +197,7 @@ form.composer:focus-within{border-color:#68729b;box-shadow:0 0 0 3px #9aabff0c}
 	.board-layout{display:flex;flex-direction:column}
 	.workspace{flex:1;padding-top:12px}
 	.roster{position:relative;flex-direction:row;align-items:center;flex:none;padding:0 var(--inset);border:0;border-block:1px solid var(--line)}
-	.roster>.quiet,.roster>.person small{display:none}
+	.roster>.person small{display:none}
 	.roster>.person{width:auto;min-height:41px;padding:0;border:0;gap:8px}
 	.roster>.person>span:not(.bot){font-size:13px}
 	.roster>.person .bot{width:24px;height:24px;border-radius:7px}

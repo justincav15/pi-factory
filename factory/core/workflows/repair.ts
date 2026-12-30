@@ -29,6 +29,7 @@ export const repair = {
 			flow.step(`Round ${round}, ${count(left, "failing line")} left`);
 			const attempt = await flow.agent({
 				role,
+				label: `Round ${round}`,
 				objective: `${task ? `${task}\n\n` : ""}Get this command to pass: ${check}`,
 				constraints: [
 					...judged(check),

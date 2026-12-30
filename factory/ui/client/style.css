@@ -56,6 +56,7 @@ small{display:block}
 .logo:hover{background:none;color:var(--accent)}
 .nav-item{position:relative;width:39px;height:39px;color:var(--muted);border-radius:10px}
 .nav-item.selected{background:#292c39;color:#b7c3ff}
+.nav-item span{display:none}
 .nav-item b{position:absolute;right:-4px;top:-4px;border:2px solid var(--rail);background:var(--amber);color:#302519;border-radius:10px;font-size:11px;line-height:16px;min-width:20px;text-align:center}
 #bar{grid-area:bar;display:flex;position:relative;align-items:center;gap:14px;padding:0 20px;background:var(--rail);border-bottom:1px solid var(--line)}
 #bar>b{letter-spacing:-.25px;font-size:15px;white-space:nowrap}
@@ -69,10 +70,10 @@ small{display:block}
 .connection.offline{color:var(--amber)}
 .dot,.status i{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;flex:none}
 .status{color:var(--muted);font-size:12px;font-weight:400}
-.running,.open,.working{color:#8baeff}
+.running,.coordinating,.open,.working{color:#8baeff}
 .waiting,.blocked,.deferred,.queued{color:var(--amber)}
-.failed,.interrupted,.cancelled{color:var(--red)}
-.ready,.completed,.done{color:var(--green)}
+.failed,.interrupted,.cancelled,.stopped{color:var(--red)}
+.ready,.completed,.done,.kept{color:var(--green)}
 .idle{color:#545660}
 .unused{color:var(--muted)}
 main{grid-area:main;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg);overflow:hidden}
@@ -85,8 +86,29 @@ main>p{margin:24px}
 .person>span:not(.bot){font-size:13px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500}
 .person small{font-size:12px;margin-top:1px;text-overflow:ellipsis;overflow:hidden;color:#9b9da8}
 .person i{margin-left:auto}
+/* The one expandable section. Its closed row says what is inside. */
+.fold{border-top:1px solid var(--line)}
+.fold>summary{display:flex;align-items:center;gap:9px;min-height:44px;padding:8px 4px;border-radius:6px;list-style:none;cursor:pointer;color:var(--text);font-size:13px;font-weight:550}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary:hover{background:#ffffff06}
+.fold>summary>svg{color:var(--muted);transition:transform .15s}
+.fold[open]>summary>svg{transform:rotate(90deg)}
+.fold>summary>span,.fold>summary>small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fold>summary>small{margin-left:auto;text-align:right}
+.fold-body{padding:2px 4px 18px 27px}
+.folds>.fold:last-child{border-bottom:1px solid var(--line)}
+h3>small{display:inline;margin-left:5px;letter-spacing:0}
+h4{margin:16px 0 6px;font-size:12px;font-weight:550;color:var(--muted)}
+.fold-body>h4:first-child{margin-top:2px}
 [hidden]{display:none!important}
 #notice{position:fixed;z-index:100;inset:auto auto 22px 50%;margin:0;color:var(--text);transform:translateX(-50%);background:#303239;max-width:min(590px,90vw);padding:12px 18px;border:1px solid #51545f;box-shadow:0 8px 30px #0004;border-radius:10px;overflow-wrap:anywhere}
+@media(min-width:1200px) and (min-height:680px){
+	:root{--rail-width:76px}
+	#rail{gap:4px}
+	.nav-item{flex-direction:column;gap:3px;width:66px;height:52px;font-size:11px;font-weight:500;line-height:1.2}
+	.nav-item span{display:block}
+	.nav-item b{right:10px;top:0}
+}
 @media(max-width:920px){
 	.search{position:static;transform:none;width:auto}.search span,.search kbd{display:none}
 	#bar{padding:0 12px;gap:8px}
