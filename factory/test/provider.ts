@@ -90,7 +90,7 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 				if (reply) return call("submit_result", { status: "completed", summary: `Applied ${text(reply)}` });
 				return call("ask", { question: "Change palette?" });
 			}
-			if (!getCurrentSystemPrompt(ctx.messages)?.includes("Factory lead."))
+			if (!getCurrentSystemPrompt(ctx.messages)?.includes("You lead a team of agents"))
 				return fauxAssistantMessage("Compacted a waiting palette request.");
 			if (value.includes("Applied green")) return fauxAssistantMessage("Confirmed palette.");
 			if (value.includes("Factory update.") && value.includes("Change palette?")) {
@@ -129,7 +129,7 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 			fauxAssistantMessage("Compacted prior messages."),
 			(ctx) =>
 				fauxAssistantMessage(
-					hasMessage(ctx, "After compaction, inspect exact evidence", "factory/smoke-test-")
+					hasMessage(ctx, "Older messages were compacted", "factory/smoke-test-")
 						? "Branch preserved after compaction."
 						: "Missing compaction state.",
 				),
@@ -148,8 +148,8 @@ export default function scriptedProvider(pi: ExtensionAPI) {
 			reply,
 			(ctx) =>
 				fauxAssistantMessage(
-					hasMessage(ctx, "uncollected results", "scout finished") &&
-						getCurrentSystemPrompt(ctx.messages)?.split("Factory lead.").length === 2
+					hasMessage(ctx, "results you have not handled", "scout finished") &&
+						getCurrentSystemPrompt(ctx.messages)?.split("You lead a team of agents").length === 2
 						? "Collected scout reply."
 						: "Missing scout reply.",
 				),

@@ -1,6 +1,10 @@
 // Define what each model sees and how a child returns its final answer.
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import {
+	defineTool,
+	type NormalizedBuildSystemPromptOptions,
+	type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import type { AgentProfile, Profiles } from "../core/config.ts";
 import { type AgentResult, agentResult, currentInputs, LEAD, type Run } from "../core/contracts.ts";
@@ -9,45 +13,88 @@ import type { SessionState } from "../core/state.ts";
 import { brief } from "../core/views.ts";
 import { prompt } from "./prompts.ts";
 
-function delegationGuidance(profiles: Profiles, sources: string[] = [], parent?: AgentProfile) {
-	const available = Object.entries(profiles)
-		.filter(([name, profile]) => mayCall(parent, name, profile))
-		.map(([name, profile]) => (profile.purpose ? `${name} (${profile.purpose})` : name))
-		.join(", ");
-	const delegation = prompt("shared", "delegation", { profiles: available });
-	return sources.length
-		? `${delegation} Read-only assignments with research (scout by default) can query ${sources.join(", ")} with public terms. Keep project data private.`
-		: delegation;
+type Part = string | false | undefined;
+
+/** Leave out the modules that do not apply. */
+function join(parts: Part[], separator = "\n\n") {
+	return parts.filter(Boolean).join(separator);
 }
 
-function workflowGuidance(role: AgentProfile) {
-	return mayStartWorkflows(role) ? prompt("shared", "workflows") : "";
+/** A role without a description still needs more than a name for its parent to choose it well. */
+function describeRole({ purpose, capabilities }: AgentProfile) {
+	if (purpose) return purpose;
+	const can = [
+		capabilities.includes("edit") && "edit files",
+		capabilities.includes("verify") && "run commands",
+		capabilities.includes("delegate") && "lead other agents",
+	].filter(Boolean);
+	return can.length ? `Can ${can.join(", ")}.` : "Can only read.";
+}
+
+/** What every role that delegates needs. `collecting` says how results reach it. */
+function delegation(profiles: Profiles, role: AgentProfile, sources: string[], collecting: string, root = false) {
+	if (!role.capabilities.includes("delegate")) return [];
+	const roster = Object.entries(profiles)
+		.filter(([name, profile]) => mayCall(root ? undefined : role, name, profile))
+		.map(([name, profile]) => `- ${name}: ${describeRole(profile)}`);
+	return [
+		join(
+			[
+				prompt("shared", "effort"),
+				mayStartWorkflows(role) && prompt("shared", "workflows"),
+				prompt("shared", "setbacks"),
+			],
+			"\n",
+		),
+		join(
+			[
+				prompt("shared", "team", { roster: roster.join("\n") }),
+				sources.length > 0 && prompt("shared", "research", { sources: sources.join(", ") }),
+			],
+			" ",
+		),
+		prompt("shared", "assignments"),
+		join(
+			[collecting, role.capabilities.includes("edit") && prompt("shared", "review"), prompt("shared", "revise")],
+			" ",
+		),
+	];
 }
 
 export function leadPrompt(profiles: Profiles, live = false, sources: string[] = []) {
 	const { lead } = profiles;
-	const actions = allowedJobActions(LEAD, lead);
-	if (live)
-		return [
-			prompt("lead", "live", { instructions: lead.instructions }),
-			lead.capabilities.includes("delegate") ? delegationGuidance(profiles, sources) : "",
-			workflowGuidance(lead),
-			prompt("lead", "requirements"),
-			prompt("shared", "evidence"),
-		]
-			.filter(Boolean)
-			.join("\n");
-	return [
-		prompt("lead", "intro", { instructions: lead.instructions }),
-		lead.capabilities.includes("delegate") ? delegationGuidance(profiles, sources) : "",
-		workflowGuidance(lead),
-		prompt("lead", "requirements"),
-		prompt("shared", "evidence"),
-		actions.includes("create") ? prompt("lead", "create", { workspaceRules: prompt("shared", "workspace") }) : "",
-		actions.includes("finish") ? prompt("lead", "finish") : "",
-	]
-		.filter(Boolean)
-		.join("\n");
+	const finishes = allowedJobActions(LEAD, lead).includes("finish");
+	return join([
+		prompt("lead", live ? "live" : "foreground", { instructions: lead.instructions }),
+		live && prompt("lead", "requests"),
+		...delegation(profiles, lead, sources, live ? prompt("lead", "results") : prompt("shared", "results"), true),
+		live && prompt("lead", "asking"),
+		finishes && prompt("lead", live ? "deliver" : "finish"),
+		prompt("lead", "limits"),
+	]);
+}
+
+/**
+ * Pi opens with a solo coding assistant and a guide to its own docs, which contradicts a lead that delegates.
+ * Give the lead one identity instead, and carry over the rules other extensions attach to their tools.
+ */
+export function leadIdentity(options: NormalizedBuildSystemPromptOptions, own: ReadonlySet<string>) {
+	// The user's own system prompt wins.
+	if (options.customPrompt) return;
+	options.customPrompt = prompt("lead", "identity");
+	const rules = [
+		...options.selectedTools
+			.filter((name) => !own.has(name) && !options.hiddenTools.includes(name))
+			.flatMap((name) => options.toolGuidelines[name] ?? []),
+		...options.promptGuidelines,
+	];
+	if (rules.length) options.sections.rules = [...new Set(rules)].map((rule) => `- ${rule}`).join("\n");
+}
+
+/** Pi's default prompt as `leadIdentity` leaves it, for a preview before the first turn. */
+export function previewIdentity(system: string) {
+	const rest = system.replace(/<(tools|rules|docs)>[\s\S]*?<\/\1>\s*/g, "");
+	return rest.replace(/^[^<]*/, `${prompt("lead", "identity")}\n\n`);
 }
 
 // Project routine output identically on every request. Pi keeps the exact result for inspect.
@@ -88,17 +135,14 @@ export function roleInstructions(
 	profiles: Profiles,
 	sources: string[] = [],
 ) {
-	return [
-		prompt("child", "intro", { profile, workspace, instructions: role.instructions }),
-		role.capabilities.includes("delegate") ? delegationGuidance(profiles, sources, role) : "",
-		workflowGuidance(role),
-		workspace !== "read" ? prompt("child", "scope", { workspaceRules: prompt("shared", "workspace") }) : "",
-		prompt("child", "conduct"),
-		prompt("shared", "evidence"),
-		prompt("child", "finish"),
-	]
-		.filter(Boolean)
-		.join("\n");
+	return join([
+		prompt("child", "intro", { profile, instructions: role.instructions }),
+		...delegation(profiles, role, sources, prompt("shared", "results")),
+		prompt("child", workspace),
+		prompt("child", "deciding"),
+		prompt("child", "evidence"),
+		prompt("child", "result"),
+	]);
 }
 
 /** Keep the shared introduction and show the worker where its own part starts in a long plan. */

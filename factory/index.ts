@@ -8,7 +8,7 @@ import { loadConfig } from "./core/config.ts";
 import { LEAD } from "./core/contracts.ts";
 import type { Factory } from "./core/factory.ts";
 import { continuation, digest } from "./core/views.ts";
-import { leadPrompt, projectMessages } from "./pi/context.ts";
+import { leadIdentity, leadPrompt, projectMessages } from "./pi/context.ts";
 import { personalInstructions } from "./pi/instructions.ts";
 import { prompt } from "./pi/prompts.ts";
 import { startSession } from "./pi/session.ts";
@@ -77,6 +77,7 @@ export function registerFactory(pi: ExtensionAPI, observer?: FactoryObserver) {
 	});
 
 	pi.on("before_agent_start", (event, ctx) => {
+		leadIdentity(event.systemPromptOptions, registered);
 		event.systemPromptOptions.sections.factory = leadPrompt(
 			profiles,
 			session.live,

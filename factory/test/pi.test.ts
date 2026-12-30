@@ -171,9 +171,9 @@ test("Pi SDK child uses a fresh trace, the chosen model, scoped tools and one us
 	assert.equal(run.result?.status, "completed", run.result?.summary);
 	assert.ok(request);
 	const system = getCurrentSystemPrompt(request.messages) ?? "";
-	assert.match(system, /Factory worker/);
+	assert.match(system, /You are the worker on a team of agents/);
 	assert.equal(system.split("Project convention for greetings.").length - 1, 1);
-	assert.doesNotMatch(system, /Only the root should see this|Factory lead/);
+	assert.doesNotMatch(system, /Only the root should see this|You lead a team/);
 	const prompt = request.messages.find((message) => message.role === "user")?.content;
 	const text = typeof prompt === "string" ? prompt : prompt?.find((block) => block.type === "text")?.text;
 	assert.ok(text);

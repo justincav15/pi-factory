@@ -11,6 +11,7 @@ import { fill } from "../core/markdown.ts";
 import { allowedJobActions, allowedWorkspaceTools, resolveProfile } from "../core/permissions.ts";
 import { childInstructions, leadPrompt } from "../pi/context.ts";
 import { jobTool } from "../pi/job-tool.ts";
+import { checkSections } from "../pi/prompts.ts";
 import { buildTools } from "../pi/tools.ts";
 import { fixture } from "./fixture.ts";
 
@@ -46,13 +47,13 @@ test("role files are validated like factory.json profiles and prompt placeholder
 	const roles = join(dir, "roles");
 	mkdirSync(roles);
 	const role = (fields: string) =>
-		`---\n${fields}\ntools: [read]\ncapabilities: []\n---\nRead.\n\n## extra\nIgnored.\n`;
+		`---\n${fields}\ntools: [read]\ncapabilities: []\n---\nRead.\n\n### Style\nBriefly.\n`;
 	writeFileSync(join(roles, "docs.md"), role("model: openai/gpt-6.1-terra\nthinking: off"));
 	assert.deepEqual(loadRoles(roles), {
 		docs: {
 			model: "openai/gpt-6.1-terra",
 			thinking: "off",
-			instructions: "Read.",
+			instructions: "Read.\n\n### Style\nBriefly.",
 			tools: ["read"],
 			capabilities: [],
 		},
@@ -63,6 +64,13 @@ test("role files are validated like factory.json profiles and prompt placeholder
 	assert.throws(() => loadRoles(roles), /Invalid docs.model/);
 	writeFileSync(join(roles, "docs.md"), role("model: openai/gpt-6.1-terra\nthinking: low\ninstructions: Hi"));
 	assert.throws(() => loadRoles(roles), /body/);
+	writeFileSync(
+		join(roles, "docs.md"),
+		`${role("model: openai/gpt-6.1-terra\nthinking: low")}## Limits\nStay brief.\n`,
+	);
+	assert.throws(() => loadRoles(roles), /unknown ## Limits.*would not reach/);
+	assert.throws(() => checkSections("a.md", { live: "", Requests: "" }, ["live"]), /a\.md has unknown ## Requests/);
+	assert.throws(() => checkSections("a.md", {}, ["live"]), /a\.md needs ## live/);
 
 	assert.equal(fill("A {x} {y}.", { x: "1", y: "{z}" }), "A 1 {z}.");
 	assert.throws(() => fill("A {x}."), /Missing prompt value x/);
@@ -116,8 +124,8 @@ test("team delegation and the advertised roster use the same exceptions", async 
 	host.execute = async (f, run) => {
 		if (run.assignment.profile === "domainLead") {
 			const guidance = childInstructions(run, profiles);
-			assert.match(guidance, /researcher .*Find sources/);
-			assert.doesNotMatch(guidance, /writer \(/);
+			assert.match(guidance, /- researcher: Find sources/);
+			assert.doesNotMatch(guidance, /- writer:/);
 			await assert.rejects(f.delegate(run.id, { profile: "writer", objective: "Draft" }), /another team/);
 			for (const profile of ["researcher", "scout"])
 				await f.delegate(run.id, { profile, objective: "Find references" });
@@ -162,7 +170,8 @@ test("planning instructions respect read-only and non-delegating profiles", asyn
 	const { factory, profiles } = await fixture(t);
 	const id = await factory.delegate(LEAD, { profile: "domainLead", workspace: "read", objective: "Plan only" });
 	const instructions = childInstructions(factory.state.run(id), profiles);
-	assert.match(instructions, /publish a plan/);
+	assert.match(instructions, /publish it once as a plan/);
+	assert.doesNotMatch(instructions, /before you accept it/);
 	assert.doesNotMatch(instructions, /accept or reject direct patches/);
 	await factory.collect(LEAD);
 
@@ -170,6 +179,7 @@ test("planning instructions respect read-only and non-delegating profiles", asyn
 	const prompt = leadPrompt(profiles);
 	assert.doesNotMatch(prompt, /job create|job verify|job finish|await_results/);
 	assert.match(prompt, /Use inspect/);
+	assert.doesNotMatch(prompt, /Your team|### Finishing/);
 });
 
 test("every role can ask its parent, and only delegating roles can answer", async (t) => {
@@ -179,7 +189,6 @@ test("every role can ask its parent, and only delegating roles can answer", asyn
 		assert.ok(names.includes("ask"), name);
 		assert.equal(names.includes("message"), profile.capabilities.includes("delegate"), name);
 	}
-	assert.match(leadPrompt(profiles), /original requirements/);
-	assert.doesNotMatch(leadPrompt(profiles), /blocked/);
+	assert.match(leadPrompt(profiles), /Stay within what was asked and allowed/);
 	await assert.rejects(factory.ask(LEAD, { question: "Root?" }), /user/);
 });

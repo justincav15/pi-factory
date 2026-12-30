@@ -233,6 +233,8 @@ test(
 		assert.deepEqual(editor.profile("researchLead").capabilities, ["delegate"]);
 		assert.deepEqual(editor.profile("writer").capabilities, []);
 		editor.add("copyReviewer", "reviewer");
+		assert.equal(editor.profile("copyReviewer").purpose, undefined);
+		assert.notEqual(editor.profile("writer").purpose, editor.profile("writer").instructions);
 		assert.equal(readFileSync(path, "utf8"), original);
 		const { revision, overrides } = editor.data;
 		const fields = { revision, overrides, limit: 8 };

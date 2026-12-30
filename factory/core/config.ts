@@ -56,7 +56,7 @@ export interface FactoryConfig {
 
 const profileFields = ["model", "thinking", "instructions", "tools", "capabilities", "team", "alsoCalls", "purpose"];
 
-/** One markdown file per role: settings in frontmatter, instructions before any `##` prompt section. */
+/** One markdown file per role: settings in frontmatter, then instructions. Only the lead's file adds `##` prompt sections. */
 export function loadRoles(dir: string): Profiles {
 	const profiles: Profiles = {};
 	for (const file of readdirSync(dir)
@@ -65,8 +65,10 @@ export function loadRoles(dir: string): Profiles {
 		const name = file.slice(0, -3);
 		const path = join(dir, file);
 		if (!/^[a-zA-Z][\w-]*$/.test(name)) throw new Error(`Invalid role file name ${path}`);
-		const { frontmatter, body } = readMarkdown(path);
+		const { frontmatter, body, sections } = readMarkdown(path);
 		if ("instructions" in frontmatter) throw new Error(`Write ${name} instructions as the body of ${path}`);
+		const [stray] = name === "lead" ? [] : Object.keys(sections);
+		if (stray) throw new Error(`${path} has unknown ## ${stray}. Its text would not reach the agent.`);
 		profiles[name] = validateProfile(name, { ...frontmatter, instructions: body }, path);
 	}
 	return profiles;
@@ -255,7 +257,9 @@ function parseProfile(name: string, spec: Record<string, unknown>, path: string)
 	if (typeof base !== "string" || !Object.hasOwn(defaultProfiles, base)) {
 		throw new Error(`Set extends to a built-in profile for ${name}.`);
 	}
-	return validateProfile(name, { ...defaultProfiles[base], ...overrides }, path);
+	// Two roles with one description would look the same to the lead that chooses between them.
+	const inherited = base === name ? defaultProfiles[base] : { ...defaultProfiles[base], purpose: undefined };
+	return validateProfile(name, { ...inherited, ...overrides }, path);
 }
 
 function validateProfile(name: string, fields: Record<string, unknown>, path: string): AgentProfile {

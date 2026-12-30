@@ -3,7 +3,7 @@ import { getCurrentSystemPrompt, type SystemMessage } from "@earendil-works/pi-a
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Factory } from "../core/factory.ts";
 import { resolveProfile } from "../core/permissions.ts";
-import { leadPrompt, roleInstructions } from "../pi/context.ts";
+import { leadPrompt, previewIdentity, roleInstructions } from "../pi/context.ts";
 import { personalInstructions } from "../pi/instructions.ts";
 
 type Source = { path: string; content: string };
@@ -67,6 +67,7 @@ export function contextView(
 	});
 	const personal = trusted && lead ? personalInstructions(dir) : undefined;
 	const append = loader.getAppendSystemPromptSources();
+	const opening = loader.getSystemPrompt() ? initial : previewIdentity(initial);
 	const primary = !memory.enabled ? "" : last ? (last.primary ?? "") : (memory.primary ?? "");
 	return {
 		name,
@@ -74,7 +75,7 @@ export function contextView(
 		trusted,
 		observedAt: record?.time,
 		previous: !!last,
-		system: last?.system ?? (lead ? initial : role),
+		system: last?.system ?? (lead ? opening : role),
 		role: last?.role ?? role,
 		files: last?.files ?? (lead ? loader.getAgentsFiles().agentsFiles : (record?.files ?? [])),
 		systemSource: lead ? loader.getSystemPromptSource()?.path : undefined,

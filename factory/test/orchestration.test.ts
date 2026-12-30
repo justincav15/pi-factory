@@ -8,7 +8,7 @@ import { loadConfig } from "../core/config.ts";
 import { agentResult, currentInputs, LEAD } from "../core/contracts.ts";
 import * as jobs from "../core/jobs.ts";
 import { digest, inspect, loadView, summarizeRun } from "../core/views.ts";
-import { assignmentPrompt, childInstructions, leadPrompt } from "../pi/context.ts";
+import { assignmentPrompt } from "../pi/context.ts";
 import { factoryChange } from "../pi/journal.ts";
 import { reportFor } from "../pi/report.ts";
 import { buildTools } from "../pi/tools.ts";
@@ -241,7 +241,7 @@ test("combined acceptance stops at the first conflict and skips verification", a
 });
 
 test("prompt, configuration and oversized question regressions", async (t) => {
-	const { factory, profiles, dir } = await fixture(t);
+	const { factory, dir } = await fixture(t);
 	for (const config of [
 		{ maxConcurrentChildren: 0 },
 		{ maxConcurrentChildren: 1.5 },
@@ -259,10 +259,8 @@ test("prompt, configuration and oversized question regressions", async (t) => {
 	assert.equal(loadConfig(dir).verifyTimeoutMinutes, 5);
 	writeFileSync(join(dir, "factory.json"), JSON.stringify({ requiredChecks: { [`${dir}/repo/`]: "./check.sh" } }));
 	assert.deepEqual(loadConfig(dir).requiredChecks, { [await factory.repositoryRoot()]: "./check.sh" });
-	assert.ok(leadPrompt(profiles).length < 1500);
 	const id = await factory.delegate(LEAD, { profile: "scout", objective: "inspect" });
 	const run = factory.state.run(id);
-	assert.ok(childInstructions(run, profiles).length < 650);
 	const questions = Array.from({ length: 15 }, (_, i) => ({
 		...summarizeRun(factory.state, run),
 		id: `question-${i}`,

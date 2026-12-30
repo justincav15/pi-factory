@@ -14,9 +14,14 @@ export class RoleEditor {
 	names() {
 		return [...new Set(["lead", ...Object.keys(this.data.defaults), ...Object.keys(this.data.overrides)])];
 	}
+	/** What a role starts from. A custom role never takes over the description of the role it extends. */
+	private inherited(name: string) {
+		const extended = this.data.overrides[name]?.extends ?? name;
+		const base = this.data.defaults[extended];
+		return extended === name ? base : { ...base, purpose: undefined };
+	}
 	profile(name: string) {
-		const spec = this.data.overrides[name];
-		return { ...this.data.defaults[spec?.extends ?? name], ...spec };
+		return { ...this.inherited(name), ...this.data.overrides[name] };
 	}
 	change() {
 		this.saved = false;
@@ -37,13 +42,33 @@ export class RoleEditor {
 			profiles.fastReviewer = {
 				extends: "reviewer",
 				model: "deepseek/deepseek-flash",
-				purpose: "Independent review of a pinned change. Use reviewer for escalations.",
+				purpose: "Reviews a routine change with fresh eyes. Use reviewer when the judgment is hard.",
 			};
-		for (const [name, base, purpose] of [
-			["researchLead", "domainLead", "Plan research, delegate independent questions and synthesize cited findings."],
-			["researcher", "scout", "Investigate a narrow question and publish cited findings."],
-			["writer", "scout", "Write a clear draft from pinned evidence and publish it as a document."],
-			["editor", "reviewer", "Challenge claims and flag missing evidence or unclear writing."],
+		for (const [name, base, purpose, instructions] of [
+			[
+				"researchLead",
+				"domainLead",
+				"Runs a research question. Splits it between agents and returns one cited answer.",
+				"Split the question into parts that can be answered on their own and give each to an agent. Settle contradictions against the sources. Return one answer with its citations.",
+			],
+			[
+				"researcher",
+				"scout",
+				"Answers one narrow question from approved sources, with citations.",
+				"Answer one narrow question. Publish what you find with its sources, and say what you could not confirm.",
+			],
+			[
+				"writer",
+				"scout",
+				"Writes a clear draft from the evidence you pin.",
+				"Write only from the pinned evidence. Publish the draft as a document and list every claim you could not support.",
+			],
+			[
+				"editor",
+				"reviewer",
+				"Challenges a draft. Finds unsupported claims, gaps and unclear writing.",
+				"Check each claim against its evidence. Point to the exact passage that is unsupported, missing something or unclear.",
+			],
 		]) {
 			if (!this.names().includes(name))
 				profiles[name] = {
@@ -51,7 +76,7 @@ export class RoleEditor {
 					model: this.profile(base).model,
 					team: "Research & writing",
 					purpose,
-					instructions: purpose,
+					instructions,
 					tools: ["read", "grep", "find", "ls"],
 					capabilities: name === "researchLead" ? ["delegate"] : name === "researcher" ? ["research"] : [],
 				};
@@ -67,7 +92,7 @@ export class RoleEditor {
 		const name = this.name;
 		this.data.overrides[name] ??= {};
 		const spec = this.data.overrides[name];
-		const base = this.data.defaults[spec.extends ?? name];
+		const base = this.inherited(name);
 		const text = (key: string) => String(values.get(key) ?? "").trim();
 		const list = (key: string) => values.getAll(key).map(String);
 		const updated: AgentProfile = {
