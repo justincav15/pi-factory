@@ -44,6 +44,8 @@ export function prepareDelivery(
 	const target = job.repositoryRoot && targetFor(factory, job.repositoryRoot);
 	if (!target || options.limit === "local") return;
 	const previous = job.delivery;
+	// Reopening local-only work must not publish its earlier commits as a side effect.
+	if (!previous && job.verifiedParents?.length) return;
 	if (previous && (previous.repository !== target.repository || previous.base !== target.base))
 		throw new Error("Delivery target changed. Use a new job for another destination.");
 	return {
@@ -90,24 +92,26 @@ export async function deliver(factory: Factory, jobId: string, signal?: AbortSig
 		state.saveJob(current);
 		return current;
 	}
-	async function authorize() {
+	// A saved job can narrow the session grant. Neither a replay nor a settings change can extend it.
+	const permits = (config: FactoryConfig) => {
+		const target = config.delivery?.[root];
+		const required = config.requiredChecks?.[root];
+		return (
+			target?.repository === record.repository &&
+			target.base === record.base &&
+			(record.mode === "pr" || target.mode === "merge") &&
+			(!required || required === check.command)
+		);
+	};
+	const authorize = async () => {
 		signal?.throwIfAborted();
-		const config = service!.current();
-		const active = config.delivery?.[root!];
-		const required = config.requiredChecks?.[root!];
-		if (
-			!active ||
-			active.repository !== record.repository ||
-			active.base !== record.base ||
-			(record.mode === "merge" && active.mode !== "merge") ||
-			(required && required !== check!.command)
-		)
+		if (!permits(factory.config) || !permits(service.current()))
 			throw new Error("Delivery permission or the required check changed. Review project settings.");
-		if ((await git(root!, ["rev-parse", `refs/heads/${job.branch}`])) !== commit)
+		if ((await git(root, ["rev-parse", `refs/heads/${job.branch}`])) !== commit)
 			throw new Error("Local task branch moved. Inspect it before delivery.");
 		if (state.job(jobId) !== current) throw new Error("Job changed during delivery.");
 		signal?.throwIfAborted();
-	}
+	};
 	try {
 		if (root !== (await factory.repositoryRoot()) || !job.branch.startsWith("factory/") || job.branch === intent.base)
 			throw new Error("Delivery requires this project's distinct Factory task branch.");
@@ -129,17 +133,22 @@ export async function deliver(factory: Factory, jobId: string, signal?: AbortSig
 			return save("merged", { number: view.pr.number, mergeCommit: view.pr.mergeCommit });
 		if (view.head !== commit && (view.head !== record.pushed || (view.pr && view.pr.head !== view.head)))
 			throw new Error("The remote task branch moved. Inspect it before retrying.");
-		if (view.base !== job.base) {
+		let knownBase = job.base;
+		const confirmBase = async (base: string) => {
+			if (base === knownBase) return;
 			await remote.fetchBase();
-			await git(root, ["merge-base", "--is-ancestor", job.base, view.base]).catch(() => {
-				throw new Error("The task starts from unpublished work. Deliver its prerequisite first.");
+			await git(root, ["merge-base", "--is-ancestor", knownBase, base]).catch(() => {
+				throw new Error("The base was rewritten or the task starts from unpublished work. Inspect its history.");
 			});
-		}
+			knownBase = base;
+		};
+		await confirmBase(view.base);
 		if (view.head !== commit) {
 			await authorize();
 			await remote.push(commit);
 		}
 		save("pushed", { pushed: commit });
+		const created = !view.pr;
 		if (!view.pr) {
 			await authorize();
 			const proof = `Verified locally at \`${commit}\`.`;
@@ -156,6 +165,12 @@ export async function deliver(factory: Factory, jobId: string, signal?: AbortSig
 			}
 			await authorize();
 			view = await remote.read();
+			// REST creation can precede GraphQL visibility. Wait briefly without issuing another write.
+			if (created && !view.pr && attempt < 2) {
+				readyBase = undefined;
+				save("checking", { note: "Waiting for the new pull request to appear." });
+				continue;
+			}
 			checkIdentity();
 			const pr = view.pr;
 			if (pr?.state === "merged") return save("merged", { mergeCommit: pr.mergeCommit });
@@ -169,9 +184,9 @@ export async function deliver(factory: Factory, jobId: string, signal?: AbortSig
 			}
 			const note = pr.reason ?? "Confirming the base and checks before merge.";
 			if (record.stage !== "checking" || record.note !== note) save("checking", { note });
-			if (pr.state === "ready" && view.base !== job.base) {
-				await remote.fetchBase();
-				await verifyIntegration(factory, job, view.base, signal);
+			if (pr.state === "ready") {
+				await confirmBase(view.base);
+				if (view.base !== job.base) await verifyIntegration(factory, job, view.base, signal);
 			}
 			readyBase = pr.state === "ready" ? view.base : undefined;
 		}

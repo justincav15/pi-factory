@@ -2,7 +2,7 @@
 import { defineTool, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { LEAD } from "../core/contracts.ts";
-import { deliver } from "../core/delivery.ts";
+import { deliver, deliveryText } from "../core/delivery.ts";
 import type { Factory } from "../core/factory.ts";
 import * as jobs from "../core/jobs.ts";
 import { type JobAction, jobRules } from "../core/permissions.ts";
@@ -81,6 +81,18 @@ export function jobTool(getFactory: () => Factory, actor: string, allowed: JobAc
 					params.action,
 					async (opSignal) => {
 						output = await executeJob(factory, actor, { ...params, jobId }, ctx, opSignal);
+						// Keep the outcome and any blocker in the notification, even with a long PR summary.
+						if (typeof output === "object" && "delivery" in output && output.delivery && output.commit) {
+							const result = {
+								job: output.id,
+								branch: output.branch,
+								commit: output.commit,
+								evidence: output.check?.evidence,
+								delivery: deliveryText(output.delivery),
+							};
+							if (output.delivery.stage === "blocked") throw new Error(JSON.stringify(result));
+							return result;
+						}
 						if (operationFailed(output)) throw new Error(JSON.stringify(output));
 						return output;
 					},
@@ -114,7 +126,6 @@ function operationParams({ id, ids, command, title, reason }: JobRequest) {
 // Conflict and check failures return useful evidence even when a command did not throw.
 function operationFailed(output: Awaited<ReturnType<typeof executeJob>>) {
 	if (typeof output !== "object") return false;
-	if ("delivery" in output && output.delivery?.stage === "blocked") return true;
 	if ("passed" in output) return !output.passed;
 	if (!("patches" in output)) return false;
 	if (output.patches.some((p) => p.error)) return true;

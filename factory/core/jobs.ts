@@ -34,11 +34,14 @@ export async function create(
 	const repositoryRoot = await factory.repositoryRoot();
 	const base = await startingCommit(factory, from);
 	const id = newId("job");
-	const slug = objective
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, "-")
-		.slice(0, 40)
-		.replace(/-$/, "");
+	// A publishable ref must not reveal the operator's private request.
+	const slug = factory.config.delivery?.[repositoryRoot]
+		? "task"
+		: objective
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, "-")
+				.slice(0, 40)
+				.replace(/-$/, "");
 	const branch = `factory/${slug || "task"}-${id.slice(4)}`;
 	const { cwd, unshared } = await git.createWorktree(
 		repositoryRoot,
@@ -383,7 +386,12 @@ export async function finish(
 	const intent = prepareDelivery(factory, job, title, options);
 	options.signal?.throwIfAborted();
 	const committed = await factory.operations.commit(job.id, async () => {
-		const commit = await git.commitVerifiedTree(job.cwd, job.branch, check.tree, title || job.objective);
+		const commit = await git.commitVerifiedTree(
+			job.cwd,
+			job.branch,
+			check.tree,
+			intent?.title ?? (title || job.objective),
+		);
 		const finished = { ...job, commit, delivery: commit !== job.base ? intent : undefined };
 		state.saveJob(finished);
 		factory.work.finished(job.id, check.evidence);

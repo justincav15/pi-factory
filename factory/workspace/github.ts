@@ -10,7 +10,7 @@ const query = `query Delivery($owner:String!, $name:String!, $base:String!, $bra
 		nameWithOwner viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
 		base:ref(qualifiedName:$base) { target { oid } }
 		head:ref(qualifiedName:$head) { target { oid } }
-		pullRequests(headRefName:$branch,first:2,orderBy:{field:CREATED_AT,direction:DESC}) {
+		pullRequests(headRefName:$branch,states:[OPEN,CLOSED,MERGED],first:2,orderBy:{field:CREATED_AT,direction:DESC}) {
 			nodes {
 				number state isDraft isInMergeQueue mergeable mergeStateStatus reviewDecision
 				headRefOid headRefName baseRefName baseRefOid headRepository { nameWithOwner }

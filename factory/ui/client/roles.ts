@@ -125,7 +125,7 @@ export class RoleEditor {
 		</select></label><p class="fine">${delivery.repository} → ${delivery.base} · Applies to this checkout. Merge requires passing checks and reviews.</p>`
 		}
 		<div class="field-pair"><label>Model<input required name="model" list="models" value="${p.model}" autocomplete="off"></label>
-		<datalist id="models">${data.models.filter((m) => m.ready || m.key.startsWith("deepseek/") || m.key === p.model).map((m) => h`<option value="${m.key}">${m.ready ? "Configured" : "Requires authentication"}</option>`)}</datalist>
+		<datalist id="models">${data.models.filter((m) => m.ready || m.key === p.model).map((m) => h`<option value="${m.key}">${m.ready ? "Configured" : "Requires authentication"}</option>`)}</datalist>
 		<label>Thinking<select name="thinking">${data.levels.map((level) => h`<option ${p.thinking === level && "selected"}>${level}</option>`)}</select></label></div>
 		<p id="model-note" class="fine">${ready ? "Provider configured in Pi." : "Check this provider’s credentials in Pi before dispatch."} Enter any registered provider/model.</p>
 		${

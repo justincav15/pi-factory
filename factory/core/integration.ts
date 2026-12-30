@@ -23,7 +23,15 @@ export async function verifyIntegration(factory: Factory, job: Job, base: string
 		if ((await git.workingTree(cwd)) !== tree) throw new Error("Integration tree changed before verification.");
 		const result = await factory.host.verify(cwd, check.command, signal);
 		const passed = !signal?.aborted && !result.killed && result.code === 0 && (await git.workingTree(cwd)) === tree;
-		const summary = JSON.stringify({ base, commit, tree, passed, exitCode: result.code, command: check.command });
+		const summary = JSON.stringify({
+			base,
+			commit,
+			tree,
+			cwd,
+			passed,
+			exitCode: result.code,
+			command: check.command,
+		});
 		const evidence = factory.state.publish({
 			owner: LEAD,
 			job: job.id,

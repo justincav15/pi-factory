@@ -59,7 +59,9 @@ Open **Decisions** or the [Decision inbox](../docs/design/decision-inbox.png). T
 
 Open [Configure roles](../docs/design/factory-roles.png) at the bottom of the sidebar. Pick an existing role or use **New role** to start from a built-in profile. Review the model, thinking level, instructions, team, capabilities and allowed tools. **Save changes** writes the same [`factory.json`](#profiles-and-delegation) used by the terminal. Changes take effect when you start or reopen a session.
 
-To use lower-cost workers with the existing leads, follow these steps.
+Choose **Worker → Model** to switch implementations. The lead sees callable role names and their purposes. It decides how to split and sequence the work. You control the model behind each role. Keep provider names out of role instructions if you want to switch without rewriting them.
+
+The optional Hybrid preset configures several roles at once.
 
 1. Before launching the UI, run `pi-factory auth login deepseek --api-key`. Check credentials with `pi-factory auth check --provider deepseek --no-refresh`. Keep credentials for the models your other roles use.
 2. Choose **Hybrid preset → Preview hybrid preset**. The draft sets scouts, workers, researchers and writers to `deepseek/deepseek-flash`. It preserves lead, domain lead and reviewer models. It adds a Flash `fastReviewer` and research and writing roles when missing.
@@ -165,9 +167,44 @@ Use `/report session` to include read-only investigations and planning before a 
 - A follow-up can reopen a finished branch, select another open job, or create a dependent branch from a previous job's commit or current snapshot. A running assignment keeps its original job when the lead switches tasks.
 - File writes check the worktree boundary and any repository-relative scope. The complete worker diff is checked again before it becomes eligible for acceptance. Commands execute locally with your user permissions. **Git worktrees provide file separation only.** Shell commands, Git hooks, other extensions, and project code can reach the host, credentials, network, and other paths. Use a separate container or VM for untrusted code. Use a single writer for each session and task branch.
 - Acceptance checks for overlapping changes and records the expected trees before and after applying the patch. After a crash during acceptance on the job branch, inspect the pending assignment and repeat acceptance. It recognizes an already applied patch. If the tree has diverged, reconcile the worktree and resume, or reject the assignment to abandon the pending write and keep the files as they are. A pending write inside an interrupted domain belongs to that domain’s private worktree. Inspect its files and explicitly reassign any work worth recovering. Interrupted model runs are marked for inspection and explicit reassignment. They never restart automatically.
-- A passing verification command must leave the Git tree unchanged. A later edit invalidates it. Starting a new check clears the previous pass, even if the command fails to start. Finishing stages the verified paths and uses normal local Git commit hooks. Only the local task branch advances. The factory never automatically merges or pushes. Use `git diff HEAD...<task-branch>` to review a finished branch or work directly in the path from `/jobs`.
+- A passing verification command must leave the Git tree unchanged. A later edit invalidates it. Starting a new check clears the previous pass, even if the command fails to start. Finishing stages the verified paths and uses normal local Git commit hooks. By default only the local task branch advances. [GitHub delivery](#github-delivery) can take a verified commit through a pull request. Use `git diff HEAD...<task-branch>` to review a finished branch or work directly in the path from `/jobs`.
 - Child worktrees are removed when their work exists elsewhere: an accepted patch that still matches, or no changes at all. Ignored files such as build output and shared links do not prevent removal. Failed, rejected, conflicting and unexpectedly changed worktrees are retained. Inspect with `git worktree list`. Use `git worktree remove <path>` only after checking the work and deciding you no longer need that workspace. The local branch remains.
 - Pi's active session branch records job and assignment state. Exact artifacts, command output, and child session traces live under `<agent-dir>/factory/<session-id>/`. These can contain sensitive project data. Keep this directory private and outside the repository. Pi's `--no-session` disables normal parent resumption. It does not erase the child artifacts or worktrees. Pi tree navigation changes conversation state and leaves Git files in place.
+
+### GitHub delivery
+
+Use **Configure roles → Lead → Project delivery** in a trusted project. Check the repository and base branch shown under the selector. **Save changes** and open a new session or reopen the current one. The browser and terminal share this setting.
+
+| Setting | What the live lead does after verification |
+| --- | --- |
+| Keep verified commits local (default) | Commits on the task branch and stops there |
+| Push and open a pull request | Pushes the verified revision, opens or updates its PR and leaves the merge to you |
+| Open a pull request and merge when ready | Also waits for GitHub checks, required approvals and a clean merge before merging the verified revision |
+
+**Connect the project.** Use a single GitHub.com `origin` with Git push access. Both fetch and push must point to the same repository. If the default branch is missing locally, run `git remote set-head origin --auto` after fetching. For API access, use [GitHub CLI](https://cli.github.com/manual/gh_auth_login) with `gh auth login` or launch Factory with `GH_TOKEN` or `GITHUB_TOKEN`. The account needs repository write access, permission to read checks, statuses and reviews, and permission to create and merge pull requests. Keep credentials out of settings, prompts and PR text.
+
+**Set a required check.** To pin the exact local command, add `requiredChecks` to `<agent-dir>/factory.json`. The example includes the equivalent of saving merge permission in the browser. Use the original checkout’s absolute path, the repository name and its actual base branch. Keep your existing profiles.
+
+```json
+{
+  "requiredChecks": { "/absolute/path/to/project": "./check.sh" },
+  "delivery": {
+    "/absolute/path/to/project": {
+      "repository": "team/project",
+      "base": "main",
+      "mode": "merge"
+    }
+  }
+}
+```
+
+Use `"mode": "pr"` to stop at the PR. Remove the checkout’s delivery entry to keep future work local. New grants take effect on session open. The harness rechecks the current grant before remote writes. Foreground runs and untrusted projects stay local. Only the lead can use Factory’s delivery actions. Worktrees and tool permissions do not sandbox shell commands.
+
+**Give a narrower instruction when needed.** Say “keep this fix local” or “open a PR and leave the merge to me.” The lead can restrict `job finish` with `delivery: "local"` or `delivery: "pr"`. It supplies a public title and summary. Reopening a job with local-only commits keeps its history local. Delivery runs on the job’s queue, so independent work can continue.
+
+**Follow progress.** Open a branch on the board for the PR link, blocker or merge commit. In the terminal, use `/jobs` or `/report`. The harness checks GitHub every 15 seconds for up to 15 minutes. It needs two clean observations of the same base and verified head. A project with no GitHub checks still needs local verification and clean mergeability. If another change lands first, Factory verifies the combined tree in a separate worktree. A merge updates GitHub. It leaves your checked-out branch and files alone.
+
+**Recover safely.** Failed checks, open review threads, missing access or changed refs stop delivery. The local commit is preserved. After resolving the cause, ask the lead to retry delivery for the job ID. Its `job` tool uses `{"action":"deliver","jobId":"job-…"}` to reconcile the branch and PR before any write. Session restore never retries automatically. For code changes, reopen the job and verify again. Start a new job after a merge.
 
 ## Profiles and delegation
 
@@ -292,7 +329,7 @@ The live lead always receives the launch IDs or errors immediately in request or
 
 ### Choosing a delivery mode
 
-Live leads can send `delegate` with `notify: "batch"` when independent results belong together. Ordinary successes arrive together on batch completion or after 30 seconds from the earliest held result. Questions, failures, significant findings, stale inputs and blockers bypass the hold. Use the default `asReady` for work that unblocks another assignment. In either mode the board updates continuously, results can be collected explicitly, and notifications wait while the lead is busy. Child collection and foreground behavior are unchanged.
+This setting controls when workers report back. Live leads can send `delegate` with `notify: "batch"` when independent results belong together. Ordinary successes arrive together on batch completion or after 30 seconds from the earliest held result. Questions, failures, significant findings, stale inputs and blockers bypass the hold. Use the default `asReady` for work that unblocks another assignment. In either mode the board updates continuously, results can be collected explicitly, and notifications wait while the lead is busy. Child collection and foreground behavior are unchanged.
 
 ### Revisiting a decision
 

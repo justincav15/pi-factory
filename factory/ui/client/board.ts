@@ -31,7 +31,11 @@ import {
 export { laneFor } from "./workstreams.ts";
 
 function captionFor(index: BoardIndex, w: Work, item: BoardItem, owner?: Run) {
-	if (w.status === "done") return w.evidence ? "Evidence recorded" : "Completed";
+	if (w.status === "done") {
+		const delivery = w.job && index.deliveries.get(w.job);
+		if (delivery) return delivery.stage === "blocked" ? "Delivery blocked" : "Checking delivery";
+		return w.evidence ? "Evidence recorded" : "Completed";
+	}
 	if (w.status === "deferred") return "Deferred";
 	if (w.blocked.length) {
 		const [id, status] = w.blocked[0].split(":");

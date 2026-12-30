@@ -31,13 +31,21 @@ function dependencies(s: Snapshot) {
 	const decisions = new Map<string, Decision>();
 	for (const d of pending(s)) for (const id of d.work) if (!decisions.has(id)) decisions.set(id, d);
 	const checking = new Set(
-		s.operations.filter((op) => !op.ended && ["verify", "accept", "finish"].includes(op.action)).map((op) => op.job),
+		s.operations
+			.filter((op) => !op.ended && ["verify", "accept", "finish", "deliver"].includes(op.action))
+			.map((op) => op.job),
 	);
-	return { decisions, checking };
+	const deliveries = new Map<string, NonNullable<Job["delivery"]>>();
+	for (const { id, commit, delivery } of s.jobs) {
+		if (!commit || !delivery || delivery.stage === "merged") continue;
+		if (delivery.mode === "pr" && delivery.stage === "open") continue;
+		deliveries.set(id, delivery);
+	}
+	return { decisions, checking, deliveries };
 }
 
 export function laneFor(s: Snapshot, w: Work, runs: Run[], index = dependencies(s)): Lane {
-	if (w.status === "done") return 4;
+	if (w.status === "done") return w.job && index.deliveries.has(w.job) ? 2 : 4;
 	if (index.decisions.has(w.id)) return 3;
 	if (w.phase === "blocked" || w.status === "deferred") return 0;
 	if (
@@ -87,10 +95,11 @@ function stream(key: string, items: BoardItem[], jobsById: Map<string, Job>) {
 	const deferred = open.filter((i) => i.work?.status === "deferred").length;
 	const stale = open.some((i) => i.runs.some(changedInputs));
 	const overlap = open.some((i) => i.runs.some((r) => r.overlaps.length));
+	const stalled = jobs.filter((j) => j.commit && j.delivery?.stage === "blocked");
 	const flags = {
 		decision: counts[3] > 0,
-		active: counts[1] + counts[2] > 0,
-		blocked: blocked > 0,
+		active: open.some((i) => i.lane === 1 || (i.lane === 2 && !stalled.some((j) => j.id === i.job))),
+		blocked: blocked > 0 || stalled.length > 0,
 		completed: !open.length,
 	};
 	const rank = flags.decision ? 0 : urgent ? 1 : flags.active ? 2 : flags.completed ? 4 : 3;
@@ -180,7 +189,7 @@ export function indexBoard(s: Snapshot) {
 				for (const q of item.decision.questions) if (!targets.has(q.run)) targets.set(q.run, target);
 		}
 	}
-	return { rows, compact, work, targets, total: items.length };
+	return { rows, compact, work, targets, deliveries: index.deliveries, total: items.length };
 }
 export type BoardIndex = ReturnType<typeof indexBoard>;
 

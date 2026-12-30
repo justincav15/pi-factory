@@ -3,12 +3,17 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { type DeliveryTarget, parseConfig } from "../core/config.ts";
 import { LEAD } from "../core/contracts.ts";
 import { deliver, type PullRequest, type Remote } from "../core/delivery.ts";
 import * as jobs from "../core/jobs.ts";
 import { allowedJobActions } from "../core/permissions.ts";
+import { inspect } from "../core/views.ts";
 import { childInstructions, leadPrompt } from "../pi/context.ts";
+import { buildTools } from "../pi/tools.ts";
+import { indexBoard } from "../ui/client/workstreams.ts";
+import { snapshot } from "../ui/projection.ts";
 import { git, head } from "../workspace/git.ts";
 import { fixture } from "./fixture.ts";
 
@@ -112,6 +117,7 @@ test("live finish publishes the exact verified commit once and confirms two gree
 	assert.equal(result.delivery?.mergeCommit, "f".repeat(40));
 	assert.deepEqual(events, ["read", "push", "create", "read", "wait", "read", "merge"]);
 	assert.ok(bodies.join("").includes(result.commit!));
+	assert.doesNotMatch(job.branch, /private|planning/);
 	assert.doesNotMatch(bodies.join(""), /Private planning text|test -f/);
 	assert.equal(await head(cwd), original);
 	const restored = replay();
@@ -141,6 +147,8 @@ test("PR-only keeps its ceiling on retries and updates a reopened branch without
 	const { factory, job, events, view } = await staged(t);
 	const first = await jobs.finish(factory, "First", job.id, { limit: "pr" });
 	assert.equal(first.delivery?.stage, "open");
+	const inventory = inspect(factory.state, LEAD) as { jobs: unknown[] };
+	assert.deepEqual(inventory.jobs, [], "completed PR-only work stays out of the lead’s default inventory");
 	await deliver(factory, job.id);
 	await jobs.reopen(factory, job.id);
 	writeFileSync(join(job.cwd, "other"), "new");
@@ -164,6 +172,7 @@ test("an interrupted PR creation reconciles by branch, then waits for checks wit
 	const done = await jobs.finish(factory);
 	assert.ok(done.commit);
 	assert.equal(done.delivery?.stage, "blocked");
+	assert.doesNotMatch(await git(job.cwd, ["log", "-1", "--format=%B"]), /Private planning text/);
 	const restored = replay();
 	assert.equal(events.length, 3);
 	view.pr!.state = "waiting";
@@ -211,4 +220,114 @@ test("a moving base is rechecked in isolation and a failed combined check preven
 		assert.equal((await git(cwd, ["worktree", "list", "--porcelain"])).match(/^worktree /gm)?.length, 2);
 		assert.equal(await head(job.cwd), done.commit);
 	}
+});
+
+test("a lead gets a short actionable result and blocked delivery stays visible until a successful retry", async (t) => {
+	const { factory, profiles, host, view, job, cwd, session } = await staged(t);
+	const task = factory.work.create({ request: "Ship changes", jobId: job.id });
+	await jobs.verify(factory, LEAD, "test -f feature.txt");
+	await factory.work.complete(task.id);
+	const tool = buildTools(() => factory, LEAD, profiles.lead).find((t) => t.name === "job")!;
+	const invoke = async (action: string) => {
+		const reply = await tool.execute(
+			"test",
+			{ action, jobId: job.id, title: "Publish", summary: "Details ".repeat(350) },
+			undefined,
+			undefined,
+			{} as ExtensionToolContext,
+		);
+		const block = reply.content[0];
+		assert.ok(block.type === "text");
+		return factory.operations.settled(JSON.parse(block.text).id);
+	};
+	const row = () => indexBoard(snapshot(factory, session.getBranch(), "delivery", cwd, false, new Map())).rows[0];
+	host.delivery!.wait = async () => {
+		assert.equal(row().flags.active, true);
+		assert.equal(row().counts[2], 1);
+		view.pr!.state = "blocked";
+		view.pr!.reason = "A check failed";
+	};
+	const blocked = await invoke("finish");
+	assert.equal(blocked.status, "failed");
+	assert.match(blocked.summary!, /pull\/23.*A check failed/);
+	assert.doesNotMatch(blocked.summary!, /Details|Private planning text/);
+	assert.equal(row().flags.completed, false);
+	assert.equal(row().flags.active, false);
+	assert.equal(row().flags.blocked, true);
+	host.delivery!.wait = async () => {};
+	view.pr!.state = "ready";
+	const merged = await invoke("deliver");
+	assert.equal(merged.status, "completed");
+	assert.match(merged.summary!, /pull\/23.*merged/);
+	assert.equal(row().flags.completed, true);
+	assert.equal(row().flags.blocked, false);
+	assert.equal(row().counts[4], 1);
+});
+
+test("both the session and the latest operator settings must still allow the recorded delivery", async (t) => {
+	const { factory, job, cwd, host, events } = await staged(t);
+	const grant = factory.config.delivery;
+	host.delivery!.current = () => ({ ...factory.config, delivery: {} });
+	const result = await jobs.finish(factory);
+	assert.equal(result.delivery?.stage, "blocked");
+	factory.config.delivery = { [cwd]: { ...target, mode: "pr" } };
+	host.delivery!.current = () => ({ ...factory.config, delivery: grant });
+	assert.equal((await deliver(factory, job.id)).delivery?.stage, "blocked");
+	factory.config.delivery = grant;
+	host.delivery!.current = () => ({ ...factory.config, requiredChecks: { [cwd]: "./stronger-check" } });
+	assert.equal((await deliver(factory, job.id)).delivery?.stage, "blocked");
+	assert.deepEqual(events, []);
+});
+
+test("a rewritten base during polling stops the merge before running integration checks", async (t) => {
+	const { factory, job, host, view, events } = await staged(t);
+	host.delivery!.wait = async () => {
+		view.base = "e".repeat(40);
+	};
+	const result = await jobs.finish(factory, "Ship", job.id);
+	assert.equal(result.delivery?.stage, "blocked");
+	assert.match(result.delivery!.note!, /rewritten/);
+	assert.ok(!events.includes("merge"));
+	assert.ok(![...factory.state.artifacts.values()].some((a) => a.kind === "integration"));
+});
+
+test("reopening a local-only job never silently publishes its private history", async (t) => {
+	const { factory, job, events } = await staged(t);
+	await jobs.finish(factory, "Local only", job.id, { limit: "local" });
+	await jobs.reopen(factory, job.id);
+	writeFileSync(join(job.cwd, "extra.txt"), "more");
+	await jobs.verify(factory, LEAD, "test -f extra.txt");
+	const result = await jobs.finish(factory);
+	assert.ok(result.commit);
+	assert.equal(result.delivery, undefined);
+	assert.deepEqual(events, []);
+});
+
+test("a delayed PR and a lost merge response reconcile without a second remote write", async (t) => {
+	const { factory, job, events, remote, view } = await staged(t);
+	const read = remote.read;
+	let lag = true;
+	remote.read = async () => {
+		const result = await read();
+		if (lag && view.pr) {
+			lag = false;
+			delete result.pr;
+		}
+		return result;
+	};
+	const merge = remote.merge;
+	remote.merge = async (...args) => {
+		view.pr!.mergeCommit = await merge(...args);
+		delete view.head;
+		throw new Error("Disconnected after merge");
+	};
+	const done = await jobs.finish(factory);
+	assert.equal(done.delivery?.stage, "blocked");
+	const reconciled = await deliver(factory, job.id);
+	assert.equal(reconciled.delivery?.mergeCommit, "f".repeat(40));
+	assert.equal(reconciled.delivery?.stage, "merged");
+	assert.deepEqual(
+		events.filter((e) => !["wait", "read"].includes(e)),
+		["push", "create", "merge"],
+	);
 });

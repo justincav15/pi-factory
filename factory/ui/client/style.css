@@ -21,6 +21,7 @@ input,textarea,select{min-width:0;border:1px solid #393b43;border-radius:8px;bac
 input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none;border-color:var(--blue);box-shadow:0 0 0 2px #9aabff18}
 input::placeholder,textarea::placeholder{color:#858792}
 input[type=radio],input[type=checkbox]{accent-color:var(--blue);width:16px;height:16px;margin:0;flex:none;cursor:pointer}
+a.link{color:var(--accent);text-underline-offset:3px}
 textarea{resize:vertical;line-height:1.55;display:block}
 select{cursor:pointer;width:auto;font-size:13px;padding:7px 10px;background:var(--layer)}
 svg{flex:none;vertical-align:middle}

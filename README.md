@@ -15,7 +15,7 @@
 
 [![Pi Factory work board with three workstreams, a domain lead and two tasks awaiting decisions](docs/design/factory-board.png)](docs/design/factory-board.png)
 
-Pi Factory is a local workspace for coding agents built on [Pi](https://github.com/earendil-works/pi). Keep adding requests to the same conversation. The lead decides what can run together, what needs to wait and which role should handle each task. Workers edit in separate Git worktrees. The lead checks the combined change and commits it to a **local task branch**. You decide when to merge and push.
+Pi Factory is a local workspace for coding agents built on [Pi](https://github.com/earendil-works/pi). Keep adding requests to the same conversation. The lead decides what can run together, what needs to wait and which role should handle each task. Workers edit in separate Git worktrees. The lead checks the combined change and commits it to a **local task branch**. By default the commit stays local. You can also [let the lead open pull requests and merge when ready](factory/README.md#github-delivery) for a specific project.
 
 [See the board with 50 workstreams](docs/design/factory-overview.png) · [Read the operating policy](factory/OPERATING-POLICY.md)
 
@@ -99,7 +99,11 @@ One row in a 1,000-contact file has a bad address. Should the other 999 go throu
   </tr>
 </table>
 
-**Optional DeepSeek workers.** Run `pi-factory auth login deepseek --api-key` before launching the UI. Open **Configure roles → Hybrid preset**, preview the draft and **Save changes**. Start or reopen a session to apply it. Scouts, workers, researchers and writers use DeepSeek Flash. The lead, domain lead and escalation reviewer keep their models. Check **Activity** for concurrency, tokens and reported cost.
+**Choose a worker model.** In **Configure roles → Worker**, change the model and save. Reopen the session. Leads delegate by role and purpose, so changing providers takes no prompt edits.
+
+**Optional DeepSeek preset.** Run `pi-factory auth login deepseek --api-key` before launching the UI. Open **Configure roles → Hybrid preset**, preview the draft and **Save changes**. Start or reopen a session to apply it. Scouts, workers, researchers and writers use DeepSeek Flash. The lead, domain lead and escalation reviewer keep their models. Check **Activity** for concurrency, tokens and reported cost.
+
+**Let the lead ship.** In a trusted GitHub checkout, configure Git push access and sign in with `gh auth login` or provide `GH_TOKEN`. Open **Configure roles → Lead → Project delivery** and select **Open a pull request and merge when ready**. Save and reopen the session. [See the checks and recovery steps](factory/README.md#github-delivery).
 
 *Screenshots show the running UI with offline example data. Tasks, timings and costs are illustrative.*
 
